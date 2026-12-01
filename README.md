@@ -348,3 +348,43 @@ bash run_optimized.sh unified
 比值先对每条记录配对计算再取中位数，不等同于两列耗时中位数相除。每条记录本身仍是同进程3次msprof中位数。本批144条正式精度记录全部通过，其中统一候选72条，原版72条，重复使用相同三个种子；不将其描述为144组独立随机输入。全部24条记录的统一候选在msprof、Event、wall下均领先AC。
 
 在当前28 AIC、cached、TL FP32/AC BF16约定下，全部8个规格均取得本批三个进程的领先结果，三进程记录已补齐。统一公式和核心保持不变，未使用按规格实测择优表；尚不能推广为所有长度、32核或相同输出dtype下均领先。后续若继续优化，仅跨核块合并仍是未完成项，不影响当前版本结果归档。
+
+### 单文件统一MHA算子
+
+当前可单独复制使用的文件是[operators/mha/peer_method/mha_unified.py](operators/mha/peer_method/mha_unified.py)。所有Attention DSL、DN/NZ打包、任务分区、LSE合并及编译入口均在该文件内，不读取仓库内其他源码或manifest。仍需兼容的Ascend TileLang、PyTorch/torch_npu和CANN运行环境；它不是单个NPU kernel，Stream分支仍有两个kernel。
+
+原unified.py保留为兼容导入，现有bash run_optimized.sh unified自动使用单文件。文件整合后在本机验证了嵌入DSL、build/preflight，以及全部8个规格和两种尾块、2/28/32核下生成的partial/merge AST与已验证版一致；没有本机NPU执行结果。
+
+可直接导入编译一次并多次调用（Q/K/V为当前NPU上的BF16二维张量）：
+
+```python
+import torch
+import torch_npu
+from mha_unified import build
+
+torch.npu.set_device(0)
+q = torch.randn(4097, 128, device='npu', dtype=torch.bfloat16)
+k = torch.randn(4096, 128, device='npu', dtype=torch.bfloat16)
+v = torch.randn_like(k)
+attention = build(q.shape[0], k.shape[0], './mha_generated')
+y = attention(q, k, v)  # FP32 [4097, 128]
+```
+
+请把mha_unified.py放在Python可导入位置。build在计时前完成；换Q/KV规格需要重新build，重复相同规格时复用返回的可调用对象。生成的规格专用Python/C++保存在output_dir；不需要同时复制dn_candidate.py、stream_kv.py、split_kv.py或GQA源文件。
+
+与本仓库实际参与对比的peer原版tests/test_mha.py相比：
+
+| 项目 | 原版 | 单文件统一版 |
+| --- | --- | --- |
+| 数学语义 | softmax(QK转置/sqrt(128))V，非因果、无dropout | 相同 |
+| 输入及输出 | BF16 Q/K/V、FP32输出 | 相同；AC对照仍输出BF16 |
+| QK中间布局 | [Q,KV]，Fixpipe按M方向拆分 | [KV,Q]，计算KQ转置，Fixpipe按N方向拆分 |
+| Softmax SIMD | 每query沿KV横向归约 | lane对应query，循环KV累积max/sum |
+| 概率UB到L1 | 依赖ND/NZ搬运转换 | vcvt、vpack、vsstb直接生成compact NZ；P转置配合PV transpose_A |
+| 流水及缓冲 | 原版三级流水/相应缓冲 | 两级流水，K/V和S两份缓冲，保留所需max/sum/alpha状态 |
+| 核间调度 | 完整Q块为基本任务，4096时32个Q块由硬件分波执行 | 同一公式读取实际AIC，均分Q×KV任务；Q块可均分时单内核直接输出 |
+| 分块结果合并 | 没有独立LSE合并 | Stream分支按LSE权重合并，固定64行；仍合并全部Q块 |
+| 非整块Q | 原版动态Q编译路径 | ceil(Q/128)任务，尾块输出边界处理；按实际长度特化编译 |
+| 特化约束 | 原版用例覆盖范围 | 当前统一版D=128、KV为128倍数；未实现causal、dropout或通用多头布局 |
+
+单文件代码来自已完成三进程复测的统一版本整合，而非新一轮性能优化。性能数据及混合输出dtype的比较边界仍以本README上述复测记录为准。
