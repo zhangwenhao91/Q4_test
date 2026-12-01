@@ -3,20 +3,14 @@ DN/NZ, two-stage pipeline, register-array four-chain softmax and unified schedul
 BF16 input, FP32 output, D128, KV128-aligned; Q specialized including tails.
 Original dynamic flash_attention_fwd remains unchanged in upstream_49a5122/core.py."""
 
-import ast
-import hashlib
-import importlib.util
 import json
 import math
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import tilelang.ascend.language as T
 from tilelang.ascend.language import simd as S
 from tilelang.layout import make_ascend_compact_nz_layout
-
-PREAMBLE = "import math\nfrom dataclasses import dataclass\nimport tilelang.ascend.language as T\nfrom tilelang.ascend.language import simd as S\nfrom tilelang.layout import make_ascend_compact_nz_layout\n"
 
 
 @dataclass(frozen=True)
@@ -37,6 +31,7 @@ def flash_attention_fwd(
     tiling=None,
     manual_schedule=False,
     return_lse=False,
+    partition=None,
 ):
     """Low-level DSL builder; use build() for the supported FP32 unified path.
 
@@ -250,6 +245,107 @@ def flash_attention_fwd(
         T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
 
     kv_step = kv_auto
+    if partition is not None:
+        if not return_lse or out_dtype != "float32":
+            raise ValueError("Partitioned attention requires FP32 partials and LSE")
+        expected = plan(q_len, kv_len, partition["cores"])
+        for key in ("cores", "slots", "total_tasks", "kv_blocks"):
+            if partition[key] != expected[key]:
+                raise ValueError(f"Inconsistent attention partition: {key}")
+        STREAM_CORES = partition["cores"]
+        STREAM_SLOTS = partition["slots"]
+        STREAM_TASKS = partition["total_tasks"]
+        STREAM_KV_BLOCKS = partition["kv_blocks"]
+        STORAGE_ROWS = STREAM_CORES * STREAM_SLOTS * BR
+
+        @T.prim_func
+        def main_partial(
+            Q: T.Buffer((q_len, D), dtype),
+            K: T.Buffer((kv_len, D), dtype),
+            V: T.Buffer((kv_len, D), dtype),
+            O: T.Buffer((STORAGE_ROWS, D), out_dtype),
+            LSE: T.Buffer((STORAGE_ROWS,), accum_dtype),
+        ):
+            with T.Kernel(STREAM_CORES) as bx:
+                Q_shared = T.alloc_l1((BR, D), dtype)
+                K_shared = T.alloc_l1((BC, D), dtype)
+                V_shared = T.alloc_l1((BC, D), dtype)
+                P_shared = T.alloc_l1((BC, BR), dtype)
+                qk_a_l0 = T.alloc_l0a((BC, D), dtype)
+                qk_b_l0 = T.alloc_l0b((BR, D), dtype)
+                pv_a_l0 = T.alloc_l0a((BC, BR), dtype)
+                pv_b_l0 = T.alloc_l0b((BC, D), dtype)
+                qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
+                pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
+                S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
+                P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
+                T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
+                O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
+                O_ub = T.alloc_shared((ROWS, D), accum_dtype)
+                m_ub = T.alloc_shared((ROWS,), accum_dtype)
+                l_ub = T.alloc_shared((ROWS,), accum_dtype)
+                alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
+                lse_ub = T.alloc_shared((ROWS,), accum_dtype)
+                T.annotate_buffer_versions(
+                    {
+                        K_shared: 2,
+                        V_shared: 2,
+                        qk_acc_l0c: 2,
+                        pv_acc_l0c: 2,
+                        S_ub: 2,
+                        P_nz_ub: 2,
+                        alpha_ub: 3,
+                        O_tmp_ub: 2,
+                    }
+                )
+                task_begin = bx * STREAM_TASKS // STREAM_CORES
+                task_end = (bx + 1) * STREAM_TASKS // STREAM_CORES
+                first_q = task_begin // STREAM_KV_BLOCKS
+                for slot in T.serial(STREAM_SLOTS):
+                    mt = first_q + slot
+                    kv_begin = T.max(task_begin, mt * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
+                    kv_end = T.min(task_end, (mt + 1) * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
+                    if kv_begin < kv_end:
+                        T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+                        T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
+                        init_m_l(m_ub, l_ub)
+                        clear_O_ub(O_ub)
+                        for local_kv in T.Pipelined(
+                            kv_end - kv_begin,
+                            num_stages=PIPELINE_STAGES,
+                            annotations={"enable_offset": True},
+                        ):
+                            kv = kv_begin + local_kv
+                            kv_step(
+                                kv,
+                                K,
+                                V,
+                                K_shared,
+                                V_shared,
+                                P_shared,
+                                qk_a_l0,
+                                qk_b_l0,
+                                pv_a_l0,
+                                pv_b_l0,
+                                qk_acc_l0c,
+                                pv_acc_l0c,
+                                S_ub,
+                                P_nz_ub,
+                                O_tmp_ub,
+                                O_ub,
+                                m_ub,
+                                l_ub,
+                                alpha_ub,
+                            )
+                        store_lse(bx * STREAM_SLOTS + slot, LSE, m_ub, l_ub, lse_ub)
+                        if is_cast_out:
+                            O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
+                            finalize_cast(bx * STREAM_SLOTS + slot, O, O_ub, O_cast_ub, l_ub)
+                        else:
+                            finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
+
+        return main_partial
+
     if not return_lse:
 
         @T.prim_func
@@ -410,21 +506,6 @@ def flash_attention_fwd(
     return main_with_lse
 
 
-def candidate_tree(direct_nz=True):
-    if not direct_nz:
-        raise ValueError("Standalone operator supports direct NZ only")
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    nodes = [
-        n
-        for n in tree.body
-        if isinstance(n, (ast.ClassDef, ast.FunctionDef))
-        and n.name in ("FwdTiling", "flash_attention_fwd")
-    ]
-    if len(nodes) != 2:
-        raise RuntimeError("Missing embedded attention definitions")
-    return ast.Module(body=nodes, type_ignores=[])
-
-
 def plan(q_len, kv_len, available_cores):
     if any(type(x) is not int for x in (q_len, kv_len, available_cores)):
         raise TypeError("Q/KV lengths and available_cores must be integers")
@@ -444,65 +525,6 @@ def plan(q_len, kv_len, available_cores):
         slots=slots,
         max_tasks_per_core=maximum_work,
     )
-
-
-def partial_tree(q_len, kv_len, work):
-    cores, slots, total, nk = [work[k] for k in ("cores", "slots", "total_tasks", "kv_blocks")]
-    tree = candidate_tree(direct_nz=True)
-    forward = next((n for n in tree.body if isinstance(n, ast.FunctionDef)))
-    main = next(
-        (
-            n
-            for n in ast.walk(forward)
-            if isinstance(n, ast.FunctionDef) and n.name == "main_with_lse"
-        )
-    )
-    for arg in main.args.args:
-        if arg.arg in ("O", "LSE"):
-            shape = f"({cores * slots * 128}, D)" if arg.arg == "O" else f"({cores * slots * 128},)"
-            arg.annotation.args[0] = ast.parse(shape, mode="eval").body
-    kernel = next((n for n in main.body if isinstance(n, ast.With)))
-    kernel.items[0].context_expr.args[0] = ast.Constant(cores)
-    tile_loop = next((n for n in kernel.body if isinstance(n, ast.For)))
-    first = tile_loop.body[0]
-    if not (
-        isinstance(first, ast.Assign)
-        and len(first.targets) == 1
-        and isinstance(first.targets[0], ast.Name)
-        and first.targets[0].id == "mt"
-    ):
-        raise RuntimeError("Unexpected Q tile loop; refusing to rewrite attention")
-    tile_body = tile_loop.body[1:]
-    rewritten = {"pipeline": 0, "store_lse": 0, "finalize_fp32": 0, "finalize_cast": 0}
-    for node in ast.walk(ast.Module(body=tile_body, type_ignores=[])):
-        if (
-            isinstance(node, ast.For)
-            and isinstance(node.iter, ast.Call)
-            and isinstance(node.iter.func, ast.Attribute)
-            and (node.iter.func.attr == "Pipelined")
-        ):
-            node.target = ast.Name(id="local_kv", ctx=ast.Store())
-            node.iter.args[0] = ast.parse("kv_end-kv_begin", mode="eval").body
-            node.body[0:0] = ast.parse("kv = kv_begin+local_kv").body
-            rewritten["pipeline"] += 1
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and (node.func.id in ("store_lse", "finalize_fp32", "finalize_cast"))
-        ):
-            node.args[0] = ast.parse(f"bx*{slots}+slot", mode="eval").body
-            rewritten[node.func.id] += 1
-    if any(count != 1 for count in rewritten.values()):
-        raise RuntimeError(f"Unexpected attention rewrite sites: {rewritten}")
-    shell = ast.parse(
-        f"\nfor slot in T.serial({slots}):\n    mt = first_q+slot\n    kv_begin = T.max(task_begin,mt*{nk})-mt*{nk}\n    kv_end = T.min(task_end,(mt+1)*{nk})-mt*{nk}\n    if kv_begin < kv_end:\n        pass\n"
-    ).body[0]
-    shell.body[-1].body = tile_body
-    index = kernel.body.index(tile_loop)
-    kernel.body[index : index + 1] = ast.parse(
-        f"\ntask_begin = (bx*{total})//{cores}\ntask_end = ((bx+1)*{total})//{cores}\nfirst_q = task_begin//{nk}\n"
-    ).body + [shell]
-    return ast.fix_missing_locations(tree)
 
 
 def merge_program(q_len, work, rows=64):
@@ -580,27 +602,21 @@ def build_candidates(q_len, kv_len, output_dir, force_cores=None):
         merge_rows=64,
         softmax_impl="four_chain_register_array_unroll",
         merge_impl="direct_dsl",
+        attention_impl="direct_dsl",
     )
-    tree = candidate_tree(True) if direct else partial_tree(q_len, kv_len, work)
-    text = PREAMBLE + "\n" + ast.unparse(tree) + "\n"
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / "dn_unified.py"
-    path.write_text(text, encoding="utf-8")
-    name = "q4_unified_" + hashlib.sha256(text.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
+    (output_dir / "work_plan.json").write_text(json.dumps(work, indent=2), encoding="utf-8")
     flags = {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True}
     kernel = tilelang.compile(
-        module.flash_attention_fwd(
+        flash_attention_fwd(
             q_len,
             kv_len,
             head_dim=128,
             num_blocks=work["cores"] if direct else None,
             out_dtype="float32",
             return_lse=not direct,
+            partition=None if direct else work,
         ),
         out_idx=-1 if direct else [-2, -1],
         pass_configs=flags,
@@ -675,7 +691,7 @@ def build(q_len, kv_len, output_dir):
     Inputs: BF16 tensors [q_len, 128], [kv_len, 128], [kv_len, 128] on the
     current NPU. Output: FP32 [q_len, 128]. KV must be 128-aligned; Q may have
     a tail. Compile outside timing, then reuse the returned callable.
-    output_dir stores generated attention source and C++; use a separate
+    output_dir stores the work plan and compiler-generated C++; use a separate
     directory per concurrent build. No dynamic cross-shape reuse is promised.
     """
     return build_candidates(q_len, kv_len, output_dir)["dn_unified"]

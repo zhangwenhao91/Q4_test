@@ -8,6 +8,12 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
+PREAMBLE = (
+    'import math\nfrom dataclasses import dataclass\n'
+    'import tilelang.ascend.language as T\n'
+    'from tilelang.ascend.language import simd as S\n'
+    'from tilelang.layout import make_ascend_compact_nz_layout\n'
+)
 KINDS = ('stages2', 'stages2_flags', 'stages2_flags_qresident')
 
 
@@ -145,7 +151,7 @@ def build_scheduled(q_len, kv_len, output_dir, force_cores=None):
     """PR layout/softmax + the 17-line patch + generic task balancing."""
     import torch
     import tilelang
-    from .optimized_core import plan, merge_program, PREAMBLE
+    from .optimized_core import plan, merge_program
     actual = int(torch.npu.get_device_properties(0).cube_core_num)
     if force_cores is not None and not 0<force_cores<=actual:
         raise ValueError('Invalid forced core count')

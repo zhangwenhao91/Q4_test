@@ -607,3 +607,12 @@ git pull --ff-only
 本机规范化比较：去除明确冗余参数/缓冲后，全部计算宏及main/main_with_lse AST与前版相同；30组规格/核数组合生成语法及宏调用数量检查通过，非法规格校验通过。Black格式化及Ruff导入/重复/未使用导入检查通过。历史已停止的ablate工具改用AST定位，避免源码排版清理后旧字符串匹配失效；这不是重新启用删减实验。
 
 前版已验证源码保留在7c965ce。本轮删除缓冲仍可能影响编译布局，不能仅凭AST比较保证性能；请执行git pull --ff-only及bash run_optimized.sh pr3896复测。回传main-kernel或异常。设备精度和性能通过后再独立处理部分Attention构建的AST去除，不将两轮重构混在一起，也不声称本轮已全部消除AST。
+### 规范清理版回归与全直接DSL重构
+
+1c1d326清理版的8规格回传归档captures/20261201_pr3896_cleanup。48条正式精度记录全部通过，AC/优化版依次为1.6382、1.4513、1.2296、1.0147、1.1524、1.0439、1.0241、1.0203，全部msprof过线。本批仅1进程，没有额外贴回预检查记录，不将本批作为三进程证明。
+
+在第一轮清理通过后，第二轮将部分Attention构建改为直接DSL：flash_attention_fwd新增内部partition参数，直接定义main_partial；主机校验分区后捕获cores/slots/tasks等整数，kernel直接执行原来的任务分界、Q加载、KV循环及部分O/LSE写出。build_candidates直接调用flash_attention_fwd(...,partition=work)编译，不再读取自身文件、提取AST、拼接Python源码、写出再动态导入模块。candidate_tree、partial_tree、PREAMBLE和ast/hashlib/importlib/sys生成链路已从当前算子文件移除，普通TileLang到C++编译当然仍保留。
+
+原有计算宏、main直出及main_with_lse低层路径不变；新增main_partial独立表达部分计算。对10组规格（含尾块）×2/28/32核共30个分区，编译前常量特化后的main_partial AST与前版partial_tree生成kernel完全一致（仅函数名规范化）。所有原计算宏与两条旧设备路径AST亦相同。Black、Ruff检查通过。这些静态检查不能替代设备验证。
+
+work_plan新增attention_impl=direct_dsl，与已有merge_impl=direct_dsl共同标记全直接DSL版本。output_dir现在输出work_plan.json及编译器生成C++，不再输出动态生成的dn_unified.py；完整可读源码就是optimized_core.py。旧实验工具做兼容性修补，但最小删减实验仍停止。第一轮已验证清理版可在提交1c1d326取得；本次新DSL尚无NPU实测，下一步执行git pull --ff-only后bash run_optimized.sh pr3896，贴回main-kernel或完整异常。

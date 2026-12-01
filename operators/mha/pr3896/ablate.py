@@ -60,7 +60,7 @@ def source(kind):
         for main in [
             n
             for n in ast.walk(forward)
-            if isinstance(n, ast.FunctionDef) and n.name in ("main", "main_with_lse")
+            if isinstance(n, ast.FunctionDef) and n.name in ("main", "main_with_lse", "main_partial")
         ]:
             loop = next(
                 n
@@ -72,13 +72,16 @@ def source(kind):
             )
             matching = [
                 n
-                for n in loop.body
+                for n in ast.walk(loop)
                 if ast.dump(n, include_attributes=False)
                 == ast.dump(preload, include_attributes=False)
             ]
             if len(matching) != 1:
                 raise RuntimeError("Unexpected resident Q load")
-            loop.body.remove(matching[0])
+            for parent in ast.walk(loop):
+                for _, value in ast.iter_fields(parent):
+                    if isinstance(value, list) and matching[0] in value:
+                        value.remove(matching[0])
         qk.body.insert(0, preload)
     text = ast.unparse(ast.fix_missing_locations(tree)) + "\n"
     # Identify each ablation in captured work plans without changing scheduling.
