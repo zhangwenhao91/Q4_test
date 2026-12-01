@@ -1,0 +1,63 @@
+{
+  "source": "User pasted group-scan result",
+  "code_revision": "f9ca4b8",
+  "q_len": 4096,
+  "kv_len": 4096,
+  "metadata": "cached",
+  "accuracy_checks": 12,
+  "accuracy_passed": 12,
+  "max_abs": 0.0004626363515853882,
+  "timings": {
+    "peer_original": {
+      "msprof_us": 54.2016,
+      "samples": [
+        54.3878,
+        54.0868,
+        54.2016
+      ],
+      "event_us": 53.249698877334595,
+      "wall_us": 55.20024569705129
+    },
+    "gqa_s2_kv2_s2buf": {
+      "msprof_us": 51.1256,
+      "samples": [
+        51.1256,
+        50.8294,
+        51.495
+      ],
+      "event_us": 49.59765076637268,
+      "wall_us": 52.073097322136164
+    },
+    "group2_s1": {
+      "msprof_us": 65.2406,
+      "samples": [
+        65.2406,
+        65.0546,
+        65.444
+      ],
+      "event_us": 62.4365508556366,
+      "wall_us": 65.64439972862601
+    },
+    "group2_s2": {
+      "msprof_us": 64.8896,
+      "samples": [
+        65.451,
+        64.65,
+        64.8896
+      ],
+      "event_us": 59.11080241203308,
+      "wall_us": 61.06354994699359
+    },
+    "ascendc": {
+      "msprof_us": 42.6338,
+      "samples": [
+        42.5942,
+        42.6338,
+        42.8154
+      ],
+      "event_us": 41.55595004558563,
+      "wall_us": 44.42710196599364
+    }
+  },
+  "decision": "Both grouped candidates regress and are not adopted; retain current best; inspect codegen and pipe timeline before more algorithm variants"
+}

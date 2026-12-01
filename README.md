@@ -137,3 +137,30 @@ bash run_optimized.sh group-scan
 仅测试S4096，保留peer原版及当前最佳候选作对照，新增group2_s1/s2。两份概率NZ缓冲分别打包，避免改动128列NZ布局；S/P缓冲各保留单版本以控制UB空间，alpha仍保留3版本。首个PV GEMM清零累加器，第二个累加后由Fixpipe搬出，必须NPU验证同步及精度。KV要求静态且为256倍数，此初始候选不覆盖非对齐Q，也不支持手动调度。
 
 继续使用FP32 TL输出、cached AC、同一msprof计时及3次采样中位数，所有候选通过seed42/43/44精度后才测性能。生成源码存于每个规格结果目录。本地只完成语法、索引和算法检查，没有NPU编译/精度/性能结果；可能因调度或资源约束失败，尚不替换基线。
+
+
+### 当前状态与源码 时间线诊断
+
+成组KV结果存captures/20261201_group_scan/summary.json：12项精度记录通过，group2_s1为65.241微秒、group2_s2为64.890微秒，明显慢于当前候选51.126及AC42.634微秒，均不采用。减少逻辑更新次数并没有转化为加速，可能涉及调度、缓冲复用或寄存器压力，当前没有足够证据确定原因。
+
+暂停新增算法变体，采集原版与当前最佳TL的编译后源码及逐核管线时间线：
+
+```bash
+git pull --ff-only
+bash run_timeline.sh
+```
+
+此命令依赖msprof op，使用Default,PipeTimeline、kernel-name=main_kernel、50次collector warmup及1次采集；不用MSTX，也不静默更换指标。先在collector外单独验证精度，再由采集子进程只执行一次目标内核。msprof返回0不等同于采集成功，导出器还检查子进程capture_succeeded、精度和非空trace。
+
+这是诊断而非新的性能基准；本次仅采集两条TL，AC继续参照已经采集的Level1结果，避免FlashAttn与FlashAttnMetadata的名字匹配歧义。
+
+成功后自动将kernel.cpp、候选Python源码、元数据、trace.json及所需CSV导出至captures/mha-timeline时间戳目录，末尾打印git add命令。请将该目录提交到Q4_test供离线分析：
+
+```bash
+# 使用脚本实际打印的目录：
+git add captures/mha-timeline-<实际时间戳>
+git commit -m "results: upload MHA pipe timeline"
+git push
+```
+
+贴回EXPORTED/CODEGEN输出，并告知已推送；若失败提供完整异常。CODEGEN仅为源码字符串出现次数，不能视为动态指令数量，也不能据此确定性能关键路径。本地无NPU，本次只检查脚本及导出校验逻辑。

@@ -75,13 +75,17 @@ def source_tree(kind):
     return ast.fix_missing_locations(tree)
 
 
-def build_candidates(q_len, kv_len, output_dir, tune_pipeline=False):
+def build_candidates(q_len, kv_len, output_dir, tune_pipeline=False, selected=None):
     import tilelang
     import tilelang.ascend.language as T
     output_dir = Path(output_dir)
     candidates = {}
     kinds = (('gqa_core', 'gqa_s2', 'gqa_s2_kv2', 'gqa_s2_kv2_s2buf')
              if tune_pipeline else ('unitflag', 'gqa_core'))
+    if selected is not None:
+        if selected not in kinds:
+            raise ValueError('Unknown selected candidate: '+selected)
+        kinds = (selected,)
     for kind in kinds:
         if kind != 'unitflag' and q_len % 128:
             continue  # This source has no dynamic/nonaligned Q support.
