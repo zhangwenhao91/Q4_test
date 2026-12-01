@@ -14,11 +14,13 @@ PREAMBLE = ('import math\nfrom dataclasses import dataclass\n'
 
 
 def source_tree(kind):
-    if kind == 'unitflag':
+    pipeline = kind.startswith('gqa_s2')
+    base_kind = 'gqa_core' if pipeline else kind
+    if base_kind == 'unitflag':
         path = HERE/'tests/test_mha.py'
         manifest = json.loads((HERE/'upstream/source.json').read_text())
         digest = manifest['files']['test_mha.py']
-    elif kind == 'gqa_core':
+    elif base_kind == 'gqa_core':
         path = HERE/'gqa_core/test_gqa.py'
         digest = json.loads((HERE/'gqa_core/source.json').read_text())['sha256']
     else:
@@ -31,7 +33,7 @@ def source_tree(kind):
     if len(nodes) != 2:
         raise RuntimeError('Unexpected upstream definitions')
     tree = ast.Module(body=nodes, type_ignores=[])
-    if kind == 'unitflag':
+    if base_kind == 'unitflag':
         counts = {'gemm': 0, 'dual_copy': 0}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -49,16 +51,39 @@ def source_tree(kind):
                 counts[name] += 1
         if counts != {'gemm': 4, 'dual_copy': 4}:
             raise RuntimeError('Unexpected paired flag callsites: '+str(counts))
+    if pipeline:
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef))
+        stage = next(n for n in cls.body if isinstance(n, ast.AnnAssign) and n.target.id=='num_stages')
+        if stage.value.value != 3:
+            raise RuntimeError('Unexpected original pipeline depth')
+        stage.value = ast.Constant(2)
+        buffers = {'K_shared', 'V_shared'} if 'kv2' in kind else set()
+        if kind.endswith('_s2buf'):
+            buffers.add('S_ub')
+        edits = {name: 0 for name in buffers}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr=='annotate_buffer_versions'):
+                for key, value in zip(node.args[0].keys, node.args[0].values):
+                    if isinstance(key, ast.Name) and key.id in buffers:
+                        if not isinstance(value, ast.Constant) or value.value != 3:
+                            raise RuntimeError('Unexpected original buffer depth')
+                        value.value = 2
+                        edits[key.id] += 1
+        if any(count!=2 for count in edits.values()):
+            raise RuntimeError('Unexpected buffer callsites: '+str(edits))
     return ast.fix_missing_locations(tree)
 
 
-def build_candidates(q_len, kv_len, output_dir):
+def build_candidates(q_len, kv_len, output_dir, tune_pipeline=False):
     import tilelang
     import tilelang.ascend.language as T
     output_dir = Path(output_dir)
     candidates = {}
-    for kind in ('unitflag', 'gqa_core'):
-        if kind == 'gqa_core' and q_len % 128:
+    kinds = (('gqa_core', 'gqa_s2', 'gqa_s2_kv2', 'gqa_s2_kv2_s2buf')
+             if tune_pipeline else ('unitflag', 'gqa_core'))
+    for kind in kinds:
+        if kind != 'unitflag' and q_len % 128:
             continue  # This source has no dynamic/nonaligned Q support.
         text = PREAMBLE + '\n' + ast.unparse(source_tree(kind)) + '\n'
         path = output_dir/(kind+'.py')

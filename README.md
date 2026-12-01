@@ -91,3 +91,17 @@ bash run_optimized.sh main-scan
 不改变默认基线测试文件或metadata模式。仍以seed42/43/44、allclose(.05,.05)检查精度，通过后使用peer的msprof2/5方法同机对比原版与AC，并保留Event/wall辅助计时。没有本轮NPU结果前不能认定支持unit flags或有性能收益。
 
 成功后可使用main-all扩展到六个原先落后的中大规格；gqa_core本身只支持Q对齐，不参与Q4097场景，unitflag保留peer的动态Q/KV路径。生成源码随每个规格保存，参考GQA原文件及哈希位于operators/mha/peer_method/gqa_core。初筛结果仍需独立进程复测才能采用。
+
+
+### GQA核心流水候选
+
+S4096首轮主内核结果存于captures/20261201_main_scan/summary.json：9项精度通过，gqa_core为51.642微秒，较同轮peer原版54.492微秒减少约5.23%，AC仍为42.611微秒；仅unitflag为54.162微秒且Event/wall未同步改善，不认定稳定收益。默认基线未替换。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh pipeline-scan
+```
+
+本轮同测peer原版、gqa_core及3条逐步候选：流水级数3改2；再将K/V从3版本改2；再将S_ub从3版本改2。alpha继续保留3版本，不重试历史明显退化的alpha双版本配置。此处是对新的GQA组合核心重测，不能直接沿用旧BF16输出环境的小幅收益。
+
+每条实现继续使用peer的msprof预热2、重复5；本轮同进程独立调用该测量3次，报告样本及其中位数，辅助Event/wall仍保留。它是初筛，非多进程确认。全部候选先检查seed42/43/44精度；不存在已经超过AC的结论。本地只验证配置改动和生成源码，NPU结果待执行。

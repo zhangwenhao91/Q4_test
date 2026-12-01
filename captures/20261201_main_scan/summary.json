@@ -1,0 +1,33 @@
+{
+  "source": "User pasted main-kernel result",
+  "q_len": 4096,
+  "kv_len": 4096,
+  "metadata": "cached",
+  "code_revision": "fc57217",
+  "accuracy_checks": 9,
+  "accuracy_passed": 9,
+  "max_abs": 0.00046136975288391113,
+  "timings": {
+    "peer_original": {
+      "msprof_us": 54.4922,
+      "event_us": 53.21195125579834,
+      "wall_us": 54.96640224009752
+    },
+    "unitflag": {
+      "msprof_us": 54.1616,
+      "event_us": 53.29865217208862,
+      "wall_us": 56.49870727211237
+    },
+    "gqa_core": {
+      "msprof_us": 51.6422,
+      "event_us": 50.4799485206604,
+      "wall_us": 52.43259947746992
+    },
+    "ascendc": {
+      "msprof_us": 42.6112,
+      "event_us": 41.47385060787201,
+      "wall_us": 43.494696728885174
+    }
+  },
+  "decision": "gqa_core provisional 5.23% latency reduction versus peer; still slower than AC; unitflag alone no established stable gain"
+}

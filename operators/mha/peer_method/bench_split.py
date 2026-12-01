@@ -18,6 +18,7 @@ def main():
     p.add_argument('--all', action='store_true')
     p.add_argument('--merge-scan', action='store_true')
     p.add_argument('--main-scan', action='store_true')
+    p.add_argument('--pipeline-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -52,7 +53,7 @@ def main():
             candidates = {'peer_original': kernel}
             if a.main_scan:
                 from main_candidates import build_candidates
-                candidates.update(build_candidates(qn, kn, output))
+                candidates.update(build_candidates(qn, kn, output, tune_pipeline=a.pipeline_scan))
             else:
                 for splits in (2, 4):
                     if kn % (128*splits) == 0:
@@ -88,7 +89,9 @@ def main():
             for label, fn in functions.items():
                 fn()
                 torch.npu.synchronize()
-                ms = baseline._bench_ms(fn)  # peer msprof, warmup=2, repeat=5
+                # Retain peer msprof 2/5 settings; repeat the measurement for this scan.
+                samples = [baseline._bench_ms(fn) for _ in range(3 if a.pipeline_scan else 1)]
+                ms = statistics.median(samples)
                 # Auxiliary full-chain check: both partial and merge launches included.
                 for _ in range(10):
                     fn()
@@ -104,7 +107,8 @@ def main():
                     end.synchronize()
                     event.append(start.elapsed_time(end)*1000/20)
                     wall.append((time.perf_counter()-begin)*1e6/20)
-                timings[label] = dict(msprof_us=ms*1000, full_chain_event_us=statistics.median(event),
+                timings[label] = dict(msprof_us=ms*1000, msprof_samples_us=[x*1000 for x in samples],
+                                      full_chain_event_us=statistics.median(event),
                                       full_chain_wall_us=statistics.median(wall))
             components = {}
             for label, fn in candidates.items():
