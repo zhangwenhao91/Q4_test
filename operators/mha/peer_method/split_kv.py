@@ -62,50 +62,61 @@ def generated_source(splits):
     return preamble + source + '\n'
 
 
-def merge_program(q_len, splits):
-    import tilelang.ascend.language as T
-    from tilelang.ascend.language import simd as S
+def generated_merge_source(q_len, splits):
+    """Emit an explicit SSA reduction; no SIMD values escape a loop frame."""
+    if q_len <= 0 or splits not in (2, 4):
+        raise ValueError('Invalid merge configuration')
     q_pad = ((q_len + 127)//128)*128
     rows = 16
-
-    @T.prim_func
-    def merge(
-        Parts: T.Buffer((splits*q_pad, 128), 'float32'),
-        LSE: T.Buffer((splits*q_pad,), 'float32'),
-        O: T.Buffer((q_len, 128), 'float32'),
-    ):
-        with T.Kernel(T.ceildiv(q_len, rows)) as bx:
-            part_ub = T.alloc_shared((splits, rows, 128), 'float32')
-            lse_ub = T.alloc_shared((splits, rows), 'float32')
-            out_ub = T.alloc_shared((rows, 128), 'float32')
-            for s in T.serial(splits):
-                T.copy(Parts[s*q_pad+bx*rows:s*q_pad+(bx+1)*rows, 0:128],
-                       part_ub[s, 0:rows, 0:128])
-                T.copy(LSE[s*q_pad+bx*rows:s*q_pad+(bx+1)*rows], lse_ub[s, 0:rows])
-            with T.SimdVF():
-                mask = S.pset(32, 'PAT_ALL')
-                for r in range(rows):
-                    maximum = S.vld(lse_ub[0, r], 'BRC_B32')
-                    for s in range(1, splits):
-                        maximum = S.vmax(maximum, S.vld(lse_ub[s, r], 'BRC_B32'), mask)
-                    denom = S.vdup(T.float32(0), 'float32', mask)
-                    acc0 = S.vdup(T.float32(0), 'float32', mask)
-                    acc1 = S.vdup(T.float32(0), 'float32', mask)
-                    for s in range(splits):
-                        weight = S.vexpdif(S.vld(lse_ub[s, r], 'BRC_B32'), maximum, mask)
-                        denom = S.vadd(denom, weight, mask)
-                        acc0 = S.vadd(acc0, S.vmul(S.vld(part_ub[s, r, 0], 'NORM'), weight, mask), mask)
-                        acc1 = S.vadd(acc1, S.vmul(S.vld(part_ub[s, r, 64], 'NORM'), weight, mask), mask)
-                    S.vsts(out_ub[r, 0], S.vdiv(acc0, denom, mask), mask, 'NORM_B32')
-                    S.vsts(out_ub[r, 64], S.vdiv(acc1, denom, mask), mask, 'NORM_B32')
-            T.copy(out_ub, O[bx*rows:(bx+1)*rows, 0:128])
-    return merge
+    lines = [
+        'def merge_program():',
+        '    @T.prim_func',
+        '    def merge(',
+        f"        Parts: T.Buffer(({splits*q_pad}, 128), 'float32'),",
+        f"        LSE: T.Buffer(({splits*q_pad},), 'float32'),",
+        f"        O: T.Buffer(({q_len}, 128), 'float32'),",
+        '    ):',
+        f'        with T.Kernel({(q_len+rows-1)//rows}) as bx:',
+        f"            part_ub = T.alloc_shared(({splits}, {rows}, 128), 'float32')",
+        f"            lse_ub = T.alloc_shared(({splits}, {rows}), 'float32')",
+        f"            out_ub = T.alloc_shared(({rows}, 128), 'float32')",
+    ]
+    # Explicit copies also avoid runtime split indexing in the generated merge.
+    for i in range(splits):
+        lines += [
+            f'            T.copy(Parts[{i*q_pad}+bx*{rows}:{i*q_pad}+(bx+1)*{rows}, 0:128], part_ub[{i}, 0:{rows}, 0:128])',
+            f'            T.copy(LSE[{i*q_pad}+bx*{rows}:{i*q_pad}+(bx+1)*{rows}], lse_ub[{i}, 0:{rows}])',
+        ]
+    lines += ['            with T.SimdVF():',
+              "                mask = S.pset(32, 'PAT_ALL')",
+              f'                for r in range({rows}):']
+    body = ["lse0 = S.vld(lse_ub[0, r], 'BRC_B32')"]
+    for i in range(1, splits):
+        body += [f"lse{i} = S.vld(lse_ub[{i}, r], 'BRC_B32')"]
+    body += ['max0 = lse0']
+    for i in range(1, splits):
+        body += [f'max{i} = S.vmax(max{i-1}, lse{i}, mask)']
+    for i in range(splits):
+        body += [f'w{i} = S.vexpdif(lse{i}, max{splits-1}, mask)']
+        body += [f"p{i}_lo = S.vmul(S.vld(part_ub[{i}, r, 0], 'NORM'), w{i}, mask)",
+                 f"p{i}_hi = S.vmul(S.vld(part_ub[{i}, r, 64], 'NORM'), w{i}, mask)"]
+    body += ['den0 = w0', 'lo0 = p0_lo', 'hi0 = p0_hi']
+    for i in range(1, splits):
+        body += [f'den{i} = S.vadd(den{i-1}, w{i}, mask)',
+                 f'lo{i} = S.vadd(lo{i-1}, p{i}_lo, mask)',
+                 f'hi{i} = S.vadd(hi{i-1}, p{i}_hi, mask)']
+    body += [f"S.vsts(out_ub[r, 0], S.vdiv(lo{splits-1}, den{splits-1}, mask), mask, 'NORM_B32')",
+             f"S.vsts(out_ub[r, 64], S.vdiv(hi{splits-1}, den{splits-1}, mask), mask, 'NORM_B32')"]
+    lines += ['                    '+line for line in body]
+    lines += [f'            T.copy(out_ub, O[bx*{rows}:(bx+1)*{rows}, 0:128])',
+              '    return merge', '']
+    return '\n'.join(lines)
 
 
 def build(q_len, kv_len, splits, output_dir):
     import tilelang
     import tilelang.ascend.language as T
-    source = generated_source(splits)
+    source = generated_source(splits) + '\n' + generated_merge_source(q_len, splits)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir/f'split_kv_{splits}.py'
@@ -121,7 +132,7 @@ def build(q_len, kv_len, splits, output_dir):
     partial = tilelang.compile(module.flash_attention_fwd(
         q_symbol, kv_len, head_dim=128, out_dtype='float32', return_lse=True),
         out_idx=[-2, -1], pass_configs=flags)
-    merge = tilelang.compile(merge_program(q_len, splits), out_idx=-1, pass_configs=flags)
+    merge = tilelang.compile(module.merge_program(), out_idx=-1, pass_configs=flags)
     def run(q, k, v):
         parts, lse = partial(q, k, v)
         return merge(parts, lse)
