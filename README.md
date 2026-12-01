@@ -39,3 +39,23 @@ bash run.sh all
 AC原生库固定ba516241；对应Python/C++封装由operators/mha/ac_bridge离线准备并通过PYTHONPATH优先加载，避免与新CANN系统包混用。只改变本测试进程的导入路径，不替换系统安装；首次JIT编译不计入测量。测试必须保存实际设备信息，不假定为32核950DT。
 
 旧原方法、四组汇总工具及固定源码暂留作历史复现，不在当前入口执行。旧Q4中的已安装AC依赖仍被符号链接引用，运行时需保留对应目录。
+
+
+## 第一轮性能候选 KV拆分
+
+新增run_optimized.sh，保持peer cached方法、FP32 TL输出及BF16 AC输出。基线文件及默认run.sh不改动。候选由已固定peer源码生成：把KV分成2或4个等长分片，用同一部分Attention内核并行计算FP32输出与LSE，再由第二个TL向量内核按exp(LSE-max)加权合并，得到FP32结果。无PyTorch数值回退，两个内核的执行及输出分配均位于被测函数内。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh smoke
+# smoke精度通过、计时口径复核后再扩展：
+bash run_optimized.sh all
+```
+
+smoke只测Q=KV=4096；all覆盖peer AC对比中尚未胜出的6个中大规格，包括Q4097/KV4096。该非对齐Q候选使用动态Q和静态KV特化，不能声称一个候选编译产物覆盖所有KV长度。短序列继续保留原版，不强行使用两内核方案。
+
+先用seed42/43/44及标准随机输入核对peer的allclose(.05,.05)、shape、FP32类型及有限值，通过后才测性能；性能输入及msprof的2次预热、5次重复沿用peer基线。每规格同进程重新测peer原版、候选和cached AC。此脚本是初筛，未做多进程确认，不据单次结果替换默认实现。
+
+输出在results/mha-split-kv目录：runner.log打印[split-kv]行，run/summary.json包含精度及耗时，生成的部分内核源码按规格保存。额外保存do_bench及其profiler源码，并记录覆盖完整两内核调用链的Event和wall辅助耗时。必须核对msprof是否合计两个内核，不能仅凭一个较小的msprof数值宣布超过AC。辅助计时不替代本次指定的peer方法。
+
+本地验证了生成源码语法、KV分区及输出索引覆盖、LSE合并公式。当前无NPU，尚未验证DSL编译、设备精度或性能收益；存在拆分额外搬运和合并开销导致变慢的可能。

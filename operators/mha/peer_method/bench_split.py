@@ -1,0 +1,113 @@
+"""Screen split-KV candidates against the unchanged peer/cached baseline."""
+import argparse
+import inspect
+import json
+import math
+from pathlib import Path
+import statistics
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE/'tests'))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--all', action='store_true')
+    a = p.parse_args()
+    a.output.mkdir(parents=True, exist_ok=False)
+    import torch
+    import torch_npu
+    import tilelang
+    import test_mha as peer
+    import test_mha_baseline as baseline
+    from split_kv import build
+    from tilelang.profiler import do_bench
+    (a.output/'do_bench_source.txt').write_text(inspect.getsource(do_bench))
+    # Keep backend implementation available for multi-kernel timing review.
+    profiler_dir = Path(inspect.getfile(do_bench)).parent
+    dest = a.output/'profiler_sources'
+    dest.mkdir()
+    for f in profiler_dir.rglob('*.py'):
+        target = dest/f.relative_to(profiler_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(f.read_bytes())
+    torch.npu.set_device(0)
+    (a.output/'device.txt').write_text(str(torch.npu.get_device_properties(0)))
+    fa, fa_meta = baseline._load_flash_attn()
+    cases = [c for c in baseline.BASELINE_CASES if c['q_len'] >= 4096]
+    if not a.all:
+        cases = [c for c in cases if c['q_len'] == c['kv_len'] == 4096]
+    results = []
+    with torch.no_grad():
+        for cfg in cases:
+            qn, kn = cfg['q_len'], cfg['kv_len']
+            output = a.output/f'q{qn}-kv{kn}'
+            output.mkdir()
+            kernel = peer.build_mha_kernel(dict(dynamic=bool(cfg.get('dynamic')), shapes=[(qn, kn)]), qn, kn)
+            candidates = {'peer_original': kernel}
+            for splits in (2, 4):
+                if kn % (128*splits) == 0:
+                    candidates[f'split{splits}'] = build(qn, kn, splits, output)
+            records = []
+            # Check the peer accuracy distribution, not only scaled performance inputs.
+            for seed in (42, 43, 44):
+                q, k, v = peer.make_inputs(qn, kn, torch.device('npu'), seed)
+                expected = peer.ref_program(q, k, v)
+                for label, fn in candidates.items():
+                    y = fn(q, k, v)
+                    torch.npu.synchronize()
+                    diff = (y.float()-expected.float()).abs()
+                    passed = (y.shape == expected.shape and y.dtype == torch.float32
+                              and bool(torch.isfinite(y).all())
+                              and torch.allclose(y.float(), expected.float(), atol=.05, rtol=.05))
+                    records.append(dict(label=label, seed=seed, max_abs=diff.max().item(), passed=passed))
+                    (output/'correctness.json').write_text(json.dumps(records, indent=2))
+                    if not passed:
+                        raise AssertionError('Accuracy failed: '+label)
+            (q, k, v), (aq, ak, av) = baseline._make_inputs(qn, kn, torch.device('npu'))
+            metadata = fa_meta(num_heads_q=1, num_heads_kv=1, head_dim=128, head_dim_v=128,
+                batch_size=1, max_seqlen_q=qn, max_seqlen_kv=kn, mask_mode=0,
+                win_left=-1, win_right=-1, layout_q='BSND', layout_kv='BSND', layout_out='BSND')
+            def ac():
+                return fa(aq, ak, av, metadata=metadata, softmax_scale=1/math.sqrt(128),
+                    mask_mode=0, max_seqlen_q=qn, max_seqlen_kv=kn,
+                    layout_q='BSND', layout_kv='BSND', layout_out='BSND', return_softmax_lse=False)
+            functions = {label: (lambda fn=fn: fn(q, k, v)) for label, fn in candidates.items()}
+            functions['ascendc'] = ac
+            timings = {}
+            for label, fn in functions.items():
+                fn()
+                torch.npu.synchronize()
+                ms = baseline._bench_ms(fn)  # peer msprof, warmup=2, repeat=5
+                # Auxiliary full-chain check: both partial and merge launches included.
+                for _ in range(10):
+                    fn()
+                torch.npu.synchronize()
+                event, wall = [], []
+                for _ in range(3):
+                    start, end = torch.npu.Event(enable_timing=True), torch.npu.Event(enable_timing=True)
+                    begin = time.perf_counter()
+                    start.record()
+                    for _ in range(20):
+                        fn()
+                    end.record()
+                    end.synchronize()
+                    event.append(start.elapsed_time(end)*1000/20)
+                    wall.append((time.perf_counter()-begin)*1e6/20)
+                timings[label] = dict(msprof_us=ms*1000, full_chain_event_us=statistics.median(event),
+                                      full_chain_wall_us=statistics.median(wall))
+            row = dict(q_len=qn, kv_len=kn, metadata='cached', tl_output='float32', ac_output='bfloat16',
+                timings=timings, accuracy=records,
+                ac_over_candidate={label: timings['ascendc']['msprof_us']/t['msprof_us']
+                                   for label, t in timings.items() if label!='ascendc'})
+            results.append(row)
+            (a.output/'summary.json').write_text(json.dumps(results, indent=2))
+            print('[split-kv]', json.dumps(row), flush=True)
+    print('Screening completed. Multi-kernel msprof aggregation must be reviewed before accepting a speedup.')
+
+
+if __name__ == '__main__':
+    main()
