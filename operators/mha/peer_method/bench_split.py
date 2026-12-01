@@ -20,6 +20,7 @@ def main():
     p.add_argument('--main-scan', action='store_true')
     p.add_argument('--pipeline-scan', action='store_true')
     p.add_argument('--profile-pipes', action='store_true')
+    p.add_argument('--group-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -65,6 +66,11 @@ def main():
                               if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
                 if 'gqa_s2_kv2_s2buf' not in candidates:
                     raise RuntimeError('Pipe profiling requires the pipeline candidate at an aligned Q')
+            if a.group_scan:
+                from group_kv import build_candidates as build_grouped
+                candidates = {label: fn for label, fn in candidates.items()
+                              if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
+                candidates.update(build_grouped(qn, kn, output))
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):
@@ -96,7 +102,7 @@ def main():
                 fn()
                 torch.npu.synchronize()
                 # Retain peer msprof 2/5 settings; repeat the measurement for this scan.
-                samples = [baseline._bench_ms(fn) for _ in range(3 if a.pipeline_scan else 1)]
+                samples = [baseline._bench_ms(fn) for _ in range(3 if a.pipeline_scan or a.group_scan else 1)]
                 ms = statistics.median(samples)
                 # Auxiliary full-chain check: both partial and merge launches included.
                 for _ in range(10):

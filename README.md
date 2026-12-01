@@ -121,3 +121,19 @@ bash run_optimized.sh profile-pipes
 该入口只测S4096，先精度检查，通过后每侧预热30次，profiler wait1/warmup1/active3，每step调用10次，预期每侧采集30次。需要torch_npu的Level1/PipeUtilization接口；不静默降级到Level0。
 
 请贴回[pipe-profile]汇总行和[main-kernel]行，或失败异常。run/q4096-kv4096/profile/pipe_summary.json保存按内核分组的CSV数值汇总，并保留全部原始CSV/trace。指标不存在时不能推断对应管线瓶颈。管线时间可以重叠，不能相加或用总耗时减某项推断空闲；聚合指标也不能代替精确时间线。
+
+
+### 相邻KV块成组候选
+
+最新采样留档captures/20261201_pipe_profile。普通msprof：peer54.152微秒、最佳候选51.041微秒、AC42.550微秒。Level1每侧30次，候选AIV Vector中位40.759微秒、AC21.987微秒；AIV MTE3为24.414和11.841微秒。聚合指标可重叠，且双方输出类型不同，不能直接由其差值推导优化收益或将全部MTE3时间视为最终输出写出。
+
+下一轮不是跨核KV拆分，而是在单个内核内成组处理相邻的两个128列KV块：分别计算QK，针对合计256列更新一次在线Softmax统计；PV的两个128宽GEMM在FP32 L0C累加后只搬运一次结果，O更新一次。目标为减少统计更新、PV结果搬运和O向量更新次数，不减少应计算的注意力元素。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh group-scan
+```
+
+仅测试S4096，保留peer原版及当前最佳候选作对照，新增group2_s1/s2。两份概率NZ缓冲分别打包，避免改动128列NZ布局；S/P缓冲各保留单版本以控制UB空间，alpha仍保留3版本。首个PV GEMM清零累加器，第二个累加后由Fixpipe搬出，必须NPU验证同步及精度。KV要求静态且为256倍数，此初始候选不覆盖非对齐Q，也不支持手动调度。
+
+继续使用FP32 TL输出、cached AC、同一msprof计时及3次采样中位数，所有候选通过seed42/43/44精度后才测性能。生成源码存于每个规格结果目录。本地只完成语法、索引和算法检查，没有NPU编译/精度/性能结果；可能因调度或资源约束失败，尚不替换基线。

@@ -1,0 +1,443 @@
+{
+  "ascendc": {
+    "FlashAttn": {
+      "rows": 30,
+      "metrics": {
+        "Duration(us)": {
+          "n": 30,
+          "median": 40.6665,
+          "mean": 40.81353333333333
+        },
+        "aicore_time(us)": {
+          "n": 30,
+          "median": 40.36,
+          "mean": 40.497
+        },
+        "aic_total_cycles": {
+          "n": 30,
+          "median": 1399304.0,
+          "mean": 1402356.9333333333
+        },
+        "aic_mac_time(us)": {
+          "n": 30,
+          "median": 31.444,
+          "mean": 31.387633333333333
+        },
+        "aic_mac_ratio": {
+          "n": 30,
+          "median": 0.777,
+          "mean": 0.7752
+        },
+        "aic_scalar_time(us)": {
+          "n": 30,
+          "median": 25.488,
+          "mean": 25.512933333333333
+        },
+        "aic_scalar_ratio": {
+          "n": 30,
+          "median": 0.6325000000000001,
+          "mean": 0.6299333333333333
+        },
+        "aic_mte1_time(us)": {
+          "n": 30,
+          "median": 20.447,
+          "mean": 20.4286
+        },
+        "aic_mte1_ratio": {
+          "n": 30,
+          "median": 0.5055000000000001,
+          "mean": 0.5045
+        },
+        "aic_mte2_time(us)": {
+          "n": 30,
+          "median": 27.722499999999997,
+          "mean": 27.689133333333334
+        },
+        "aic_mte2_ratio": {
+          "n": 30,
+          "median": 0.685,
+          "mean": 0.6839000000000001
+        },
+        "aic_mte3_time(us)": {
+          "n": 30,
+          "median": 0.002,
+          "mean": 0.002
+        },
+        "aic_mte3_ratio": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aic_fixpipe_time(us)": {
+          "n": 30,
+          "median": 29.52,
+          "mean": 29.465666666666667
+        },
+        "aic_fixpipe_ratio": {
+          "n": 30,
+          "median": 0.7284999999999999,
+          "mean": 0.7278
+        },
+        "aic_icache_miss_rate": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aiv_time(us)": {
+          "n": 30,
+          "median": 39.6905,
+          "mean": 39.8235
+        },
+        "aiv_total_cycles": {
+          "n": 30,
+          "median": 3667422.0,
+          "mean": 3679694.7333333334
+        },
+        "aiv_vec_time(us)": {
+          "n": 30,
+          "median": 21.987,
+          "mean": 21.986333333333334
+        },
+        "aiv_vec_ratio": {
+          "n": 30,
+          "median": 0.554,
+          "mean": 0.5523333333333333
+        },
+        "aiv_scalar_time(us)": {
+          "n": 30,
+          "median": 22.5775,
+          "mean": 22.605966666666667
+        },
+        "aiv_scalar_ratio": {
+          "n": 30,
+          "median": 0.568,
+          "mean": 0.5677666666666666
+        },
+        "aiv_mte2_time(us)": {
+          "n": 30,
+          "median": 2.0445,
+          "mean": 2.0451333333333332
+        },
+        "aiv_mte2_ratio": {
+          "n": 30,
+          "median": 0.0515,
+          "mean": 0.051333333333333335
+        },
+        "aiv_mte3_time(us)": {
+          "n": 30,
+          "median": 11.841000000000001,
+          "mean": 11.841733333333334
+        },
+        "aiv_mte3_ratio": {
+          "n": 30,
+          "median": 0.2985,
+          "mean": 0.29736666666666667
+        },
+        "aiv_icache_miss_rate": {
+          "n": 30,
+          "median": 0.012,
+          "mean": 0.012133333333333333
+        },
+        "cube_utilization(%)": {
+          "n": 30,
+          "median": 74.272,
+          "mean": 74.3801
+        }
+      }
+    }
+  },
+  "gqa_s2_kv2_s2buf": {
+    "main_kernel": {
+      "rows": 30,
+      "metrics": {
+        "Duration(us)": {
+          "n": 30,
+          "median": 49.476,
+          "mean": 49.44376666666667
+        },
+        "aicore_time(us)": {
+          "n": 30,
+          "median": 49.175,
+          "mean": 49.12566666666667
+        },
+        "aic_total_cycles": {
+          "n": 30,
+          "median": 1277521.5,
+          "mean": 1279229.4333333333
+        },
+        "aic_mac_time(us)": {
+          "n": 30,
+          "median": 42.346500000000006,
+          "mean": 42.397466666666666
+        },
+        "aic_mac_ratio": {
+          "n": 30,
+          "median": 0.865,
+          "mean": 0.8630333333333333
+        },
+        "aic_scalar_time(us)": {
+          "n": 30,
+          "median": 4.5875,
+          "mean": 4.6672
+        },
+        "aic_scalar_ratio": {
+          "n": 30,
+          "median": 0.0935,
+          "mean": 0.095
+        },
+        "aic_mte1_time(us)": {
+          "n": 30,
+          "median": 23.336,
+          "mean": 23.3311
+        },
+        "aic_mte1_ratio": {
+          "n": 30,
+          "median": 0.4755,
+          "mean": 0.4749333333333333
+        },
+        "aic_mte2_time(us)": {
+          "n": 30,
+          "median": 39.1195,
+          "mean": 39.1752
+        },
+        "aic_mte2_ratio": {
+          "n": 30,
+          "median": 0.794,
+          "mean": 0.7974333333333333
+        },
+        "aic_mte3_time(us)": {
+          "n": 30,
+          "median": 0.002,
+          "mean": 0.002
+        },
+        "aic_mte3_ratio": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aic_fixpipe_time(us)": {
+          "n": 30,
+          "median": 46.3545,
+          "mean": 46.3827
+        },
+        "aic_fixpipe_ratio": {
+          "n": 30,
+          "median": 0.945,
+          "mean": 0.9442333333333333
+        },
+        "aic_icache_miss_rate": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aiv_time(us)": {
+          "n": 30,
+          "median": 49.4755,
+          "mean": 49.54456666666667
+        },
+        "aiv_total_cycles": {
+          "n": 30,
+          "median": 2612296.0,
+          "mean": 2615954.8333333335
+        },
+        "aiv_vec_time(us)": {
+          "n": 30,
+          "median": 40.7585,
+          "mean": 40.760533333333335
+        },
+        "aiv_vec_ratio": {
+          "n": 30,
+          "median": 0.824,
+          "mean": 0.8227666666666666
+        },
+        "aiv_scalar_time(us)": {
+          "n": 30,
+          "median": 3.3040000000000003,
+          "mean": 3.4011666666666667
+        },
+        "aiv_scalar_ratio": {
+          "n": 30,
+          "median": 0.067,
+          "mean": 0.06866666666666667
+        },
+        "aiv_mte2_time(us)": {
+          "n": 30,
+          "median": 0.01,
+          "mean": 0.01
+        },
+        "aiv_mte2_ratio": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aiv_mte3_time(us)": {
+          "n": 30,
+          "median": 24.4135,
+          "mean": 24.403133333333333
+        },
+        "aiv_mte3_ratio": {
+          "n": 30,
+          "median": 0.492,
+          "mean": 0.4925
+        },
+        "aiv_icache_miss_rate": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "cube_utilization(%)": {
+          "n": 30,
+          "median": 56.042,
+          "mean": 56.00136666666667
+        }
+      }
+    }
+  },
+  "peer_original": {
+    "main_kernel": {
+      "rows": 30,
+      "metrics": {
+        "Duration(us)": {
+          "n": 30,
+          "median": 53.004000000000005,
+          "mean": 53.052166666666665
+        },
+        "aicore_time(us)": {
+          "n": 30,
+          "median": 52.675,
+          "mean": 52.723
+        },
+        "aic_total_cycles": {
+          "n": 30,
+          "median": 1364979.5,
+          "mean": 1364844.5333333334
+        },
+        "aic_mac_time(us)": {
+          "n": 30,
+          "median": 43.686,
+          "mean": 43.687466666666666
+        },
+        "aic_mac_ratio": {
+          "n": 30,
+          "median": 0.828,
+          "mean": 0.8286
+        },
+        "aic_scalar_time(us)": {
+          "n": 30,
+          "median": 7.8345,
+          "mean": 7.918933333333333
+        },
+        "aic_scalar_ratio": {
+          "n": 30,
+          "median": 0.149,
+          "mean": 0.15023333333333333
+        },
+        "aic_mte1_time(us)": {
+          "n": 30,
+          "median": 32.857,
+          "mean": 32.85583333333334
+        },
+        "aic_mte1_ratio": {
+          "n": 30,
+          "median": 0.6245,
+          "mean": 0.6231333333333333
+        },
+        "aic_mte2_time(us)": {
+          "n": 30,
+          "median": 37.38,
+          "mean": 37.762166666666666
+        },
+        "aic_mte2_ratio": {
+          "n": 30,
+          "median": 0.7104999999999999,
+          "mean": 0.7162333333333333
+        },
+        "aic_mte3_time(us)": {
+          "n": 30,
+          "median": 0.002,
+          "mean": 0.002
+        },
+        "aic_mte3_ratio": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aic_fixpipe_time(us)": {
+          "n": 30,
+          "median": 40.023,
+          "mean": 40.0341
+        },
+        "aic_fixpipe_ratio": {
+          "n": 30,
+          "median": 0.7605,
+          "mean": 0.7594333333333333
+        },
+        "aic_icache_miss_rate": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aiv_time(us)": {
+          "n": 30,
+          "median": 52.6455,
+          "mean": 52.635400000000004
+        },
+        "aiv_total_cycles": {
+          "n": 30,
+          "median": 2779678.5,
+          "mean": 2779149.8333333335
+        },
+        "aiv_vec_time(us)": {
+          "n": 30,
+          "median": 42.2195,
+          "mean": 42.21953333333333
+        },
+        "aiv_vec_ratio": {
+          "n": 30,
+          "median": 0.802,
+          "mean": 0.8021666666666667
+        },
+        "aiv_scalar_time(us)": {
+          "n": 30,
+          "median": 4.087,
+          "mean": 4.173533333333333
+        },
+        "aiv_scalar_ratio": {
+          "n": 30,
+          "median": 0.078,
+          "mean": 0.07916666666666666
+        },
+        "aiv_mte2_time(us)": {
+          "n": 30,
+          "median": 0.01,
+          "mean": 0.01
+        },
+        "aiv_mte2_ratio": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "aiv_mte3_time(us)": {
+          "n": 30,
+          "median": 24.576,
+          "mean": 24.565833333333334
+        },
+        "aiv_mte3_ratio": {
+          "n": 30,
+          "median": 0.466,
+          "mean": 0.46673333333333333
+        },
+        "aiv_icache_miss_rate": {
+          "n": 30,
+          "median": 0.0,
+          "mean": 0.0
+        },
+        "cube_utilization(%)": {
+          "n": 30,
+          "median": 55.689,
+          "mean": 55.685433333333336
+        }
+      }
+    }
+  }
+}
