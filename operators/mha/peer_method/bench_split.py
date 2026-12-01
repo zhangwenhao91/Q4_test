@@ -45,7 +45,7 @@ def main():
     torch.npu.set_device(0)
     (a.output/'device.txt').write_text(str(torch.npu.get_device_properties(0)))
     fa, fa_meta = baseline._load_flash_attn()
-    cases = [c for c in baseline.BASELINE_CASES if c['q_len'] >= 4096]
+    cases = [c for c in baseline.BASELINE_CASES if a.stream_scan or c['q_len'] >= 4096]
     if not a.all:
         cases = [c for c in cases if c['q_len'] == c['kv_len'] == 4096]
     results = []
@@ -62,9 +62,18 @@ def main():
             output.mkdir()
             kernel = peer.build_mha_kernel(dict(dynamic=bool(cfg.get('dynamic')), shapes=[(qn, kn)]), qn, kn)
             candidates = {'peer_original': kernel}
+            unsupported = {}
+            stream_supported = qn % 128 == 0 and kn % 128 == 0 and not cfg.get('dynamic')
+            if a.stream_scan and not stream_supported:
+                unsupported = {label: 'Requires static Q and KV lengths divisible by 128; no padding or fallback'
+                               for label in ('dn_stream_merge32', 'dn_stream_merge64')}
+                print('[candidate-unsupported]', json.dumps(dict(q_len=qn, kv_len=kn,
+                      candidates=unsupported)), flush=True)
             if a.main_scan:
                 from main_candidates import build_candidates
-                candidates.update(build_candidates(qn, kn, output, tune_pipeline=a.pipeline_scan))
+                if not a.stream_scan or stream_supported:
+                    candidates.update(build_candidates(qn, kn, output, tune_pipeline=a.pipeline_scan,
+                        selected='gqa_s2_kv2_s2buf' if a.stream_scan else None))
             else:
                 for splits in (2, 4):
                     if kn % (128*splits) == 0:
@@ -85,13 +94,10 @@ def main():
                 candidates = {label: fn for label, fn in candidates.items()
                               if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
                 candidates.update(build_dn(qn,kn,output,include_nz=a.dn_nz_scan))
-            if a.stream_scan:
-                from dn_candidate import build_candidates as build_dn
+            if a.stream_scan and stream_supported:
                 from stream_kv import build_candidates as build_stream
                 candidates = {label: fn for label,fn in candidates.items()
                               if label in ('peer_original','gqa_s2_kv2_s2buf')}
-                candidates.update({label: fn for label,fn in build_dn(qn,kn,output,include_nz=True).items()
-                                   if label=='dn_query_lanes_nz'})
                 candidates.update(build_stream(qn,kn,output))
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
@@ -155,7 +161,7 @@ def main():
                 components[label] = dict(partial_us=partial_ms*1000, merge_us=merge_ms*1000,
                     isolated_sum_us=(partial_ms+merge_ms)*1000)
             row = dict(q_len=qn, kv_len=kn, metadata='cached', tl_output='float32', ac_output='bfloat16',
-                timings=timings, components=components, accuracy=records,
+                timings=timings, components=components, accuracy=records, unsupported_candidates=unsupported,
                 work_plans={label:fn.work_plan for label,fn in candidates.items() if hasattr(fn,'work_plan')},
                 ac_over_candidate={label: timings['ascendc']['msprof_us']/t['msprof_us']
                                    for label, t in timings.items() if label!='ascendc'})

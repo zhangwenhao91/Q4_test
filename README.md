@@ -263,3 +263,16 @@ bash run_optimized.sh stream-scan
 完整partial+merge两内核的辅助Event计时：merge64为34.167–34.695 us，AC为41.184–41.868 us；wall计时分别为35.802–36.721 us、42.698–44.138 us，均支持整体调用更快的判断。独立阶段耗时之和仅供诊断，不替代完整链路测量。merge32在Event计时中仍略快于merge64，因此以当前指定的msprof方法选择merge64，不能认定其在所有计时口径下均更快。
 
 结论：在上述单个规格和当前测试约定下，Stream-K已通过三独立进程复测，稳定超过当前AC基线。基线入口保持原版；优化实现位于operators/mha/peer_method/stream_kv.py，运行命令为bash run_optimized.sh stream-scan。尚未验证其他长度、动态非整块规格、32核设备或BF16同输出条件下的性能。
+
+### 推广至其他规格
+
+```bash
+git pull --ff-only
+bash run_optimized.sh stream-all
+```
+
+覆盖peer AC基线的全部8个规格：128×128、1024×1024、4096×4096、7168×7168、4097×4096、8192×16384、32768×32768、65536×65536。前7个静态对齐规格（不含4097×4096）同轮测原版TL、GQA流水候选、Stream merge32/64及cached AC；动态非整块4097×4096只测原版TL/AC，打印candidate-unsupported并将原因写入summary.json，不使用填充或回退冒充Stream结果。
+
+每个规格均先做三个种子的正式精度检查，再以msprof 2/5设置测三次取中位数，同时保留完整链路Event/wall、部分内核/合并阶段诊断及work_plans。最开始仍执行强制2核跨界合并的CPU参考预检查。任何精度失败立即退出；已完成规格的summary.json会保留。仅筛查已验证的GQA流水候选及两个Stream版本，不编译之前淘汰的DN ND等候选。
+
+请贴回全部main-kernel、candidate-unsupported行及异常。优先看7168×7168（56个Q块整除28核）、长序列和非方阵是否仍有收益，不预设4096的加速能推广。第一轮全规格筛查后，再针对有收益的规格做独立进程复测；本机没有NPU，目前仅完成生成代码和分区索引检查。
