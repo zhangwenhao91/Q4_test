@@ -494,3 +494,20 @@ PR原版4097规格使用动态Q/KV符号编译；优化版仍按实际长度特�
 各进程内计时仍是msprof 2/5三次测量中位数，表格再跨进程取中位数。加速比先在同进程配对计算，再取中位数，不是耗时中位数列直接相除。全部24条记录的优化版在msprof、Event和wall下均领先AC；128规格相较PR原版几乎持平，不能把领先AC都归因于优化。7168的最小优势仅约1.3%，保留实际范围，不声称具有大裕量。
 
 结论：在当前28 AIC、cached metadata、BF16输入、TL FP32输出/AC BF16输出、非因果无dropout约定下，以PR #3896固定head直接源码为原版的统一优化策略，通过了全部8个已测规格的三进程精度与性能确认。没有修改远端PR，没有按规格查表择优；优化版仍按Q/KV长度特化，不保留原版一次动态编译覆盖多个长度的能力。当前应引用operators/mha/pr3896/optimized_core.py及本批数据，不混用此前GQA派生或串行循环版的报告。
+### 最小改动探索（保留当前已验证版本）
+
+用户要求保留当前PR派生统一版，另寻找相对PR尽量少的修改，使全部已测规格AC/TL>=1.0。optimized_core.py和既有三进程记录保持不动；新增minimal.py及minimal_patches下三份可审查补丁。暂未证明这些小补丁足够达标，也不称为全局最少修改。
+
+第一组stages2仅将三级流水和K/V/S缓冲改为两级（7行删除+7行新增）；第二组stages2_flags再加入自动/手动路径的4个GEMM和4个对应Fixpipe调用的unit_flag_ctrl=3（15+15行）；第三组stages2_flags_qresident将Q的L1到L0A搬运从自动/手动KV循环搬到每个Q块开始（17+17行）。行数是修改的core.py补丁行数，不含测试工具。三组均不改PR Softmax数学/布局、PV布局、输出类型、动态长度检查、函数签名或新增合并内核。
+
+```bash
+cd /home/z30086261/Q4_test
+git pull --ff-only
+bash run_optimized.sh minimal
+```
+
+先对三个小改动候选执行Q128/KV256和动态Q257/KV512、三个种子的CPU参考检查，再进入全部8规格正式测量。保留当前优化版的原有预检查。正式同轮比较pr3896_original、pr3896_optimized、minimal_stages2、minimal_stages2_flags、minimal_stages2_flags_qresident和AC。精度、cached metadata、msprof三次中位数、完整链路Event/wall均沿用PR测试入口；TL输出FP32、AC输出BF16，不更改比较口径以达标。
+
+每个候选输出core.py、changes.patch、diff_stats.json及编译后kernel.cpp，可核对真实改动。请回传minimal-preflight、minimal-diff、main-kernel及异常。按全8规格中最差AC/TL筛选是否达标，不能逐规格拼接三个候选；只有同一个候选覆盖全部规格后，再做独立进程复测。若均不达标，下一步才引入原布局下任务均衡或DN布局的必要改动，并继续做删减对照。
+
+本机通过补丁生成数量、Python语法及原PR Softmax AST一致性检查；所有设备编译、精度与速度待测。保留动态接口是源码层面的能力，具体动态行为和迁移后的manual_schedule尚未做全覆盖设备验证。

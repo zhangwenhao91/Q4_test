@@ -1,0 +1,41 @@
+--- a/core.py
++++ b/core.py
+@@ -28,7 +28,7 @@
+ class FwdTiling:
+     block_q: int = 128
+     block_kv: int = 128
+-    num_stages: int = 3
++    num_stages: int = 2
+ 
+ 
+ def flash_attention_fwd(
+@@ -374,11 +374,11 @@
+                 row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
+                 T.annotate_buffer_versions(
+                     {
+-                        K_shared: 3,
+-                        V_shared: 3,
++                        K_shared: 2,
++                        V_shared: 2,
+                         qk_acc_l0c: 2,
+                         pv_acc_l0c: 2,
+-                        S_ub: 3,
++                        S_ub: 2,
+                         P_nz_ub: 2,
+                         alpha_ub: 3,
+                         O_tmp_ub: 2,
+@@ -465,11 +465,11 @@
+             row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
+             T.annotate_buffer_versions(
+                 {
+-                    K_shared: 3,
+-                    V_shared: 3,
++                    K_shared: 2,
++                    V_shared: 2,
+                     qk_acc_l0c: 2,
+                     pv_acc_l0c: 2,
+-                    S_ub: 3,
++                    S_ub: 2,
+                     P_nz_ub: 2,
+                     alpha_ub: 3,
+                     O_tmp_ub: 2,

@@ -1,0 +1,107 @@
+--- a/core.py
++++ b/core.py
+@@ -28,7 +28,7 @@
+ class FwdTiling:
+     block_q: int = 128
+     block_kv: int = 128
+-    num_stages: int = 3
++    num_stages: int = 2
+ 
+ 
+ def flash_attention_fwd(
+@@ -91,10 +91,9 @@
+     @T.macro
+     def qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
+         T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
+-        T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+         T.copy(K_shared[0:BC, 0:D], qk_b_l0)
+-        T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True)
+-        T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC])
++        T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3)
++        T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC], unit_flag_ctrl=3)
+ 
+     @T.macro
+     def softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):
+@@ -188,8 +187,8 @@
+         T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
+         T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
+         T.copy(V_shared[0:D, 0:BC], pv_b_l0)
+-        T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True)
+-        T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D])
++        T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3)
++        T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D], unit_flag_ctrl=3)
+ 
+     @T.macro
+     def accumulate_output(O_tmp_ub, O_ub, alpha_ub):
+@@ -265,11 +264,10 @@
+         with T.Stage(0):
+             T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
+         with T.Stage(1):
+-            T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+             T.copy(K_shared[0:BC, 0:D], qk_b_l0)
+-            T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True)
++            T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3)
+         with T.Stage(3):
+-            T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC])
++            T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC], unit_flag_ctrl=3)
+         with T.Stage(5):
+             softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
+         with T.Stage(6):
+@@ -279,9 +277,9 @@
+         with T.Stage(6):
+             T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
+             T.copy(V_shared[0:D, 0:BC], pv_b_l0)
+-            T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True)
++            T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3)
+         with T.Stage(7):
+-            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D])
++            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D], unit_flag_ctrl=3)
+             accumulate_output(O_tmp_ub, O_ub, alpha_ub)
+ 
+     @T.macro
+@@ -374,11 +372,11 @@
+                 row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
+                 T.annotate_buffer_versions(
+                     {
+-                        K_shared: 3,
+-                        V_shared: 3,
++                        K_shared: 2,
++                        V_shared: 2,
+                         qk_acc_l0c: 2,
+                         pv_acc_l0c: 2,
+-                        S_ub: 3,
++                        S_ub: 2,
+                         P_nz_ub: 2,
+                         alpha_ub: 3,
+                         O_tmp_ub: 2,
+@@ -388,6 +386,7 @@
+                 for local_mt in T.serial(M_TILES_PER_BLOCK):
+                     mt = bx * M_TILES_PER_BLOCK + local_mt
+                     T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
++                    T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+ 
+                     init_m_l(m_ub, l_ub)
+                     clear_O_ub(O_ub)
+@@ -465,11 +464,11 @@
+             row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
+             T.annotate_buffer_versions(
+                 {
+-                    K_shared: 3,
+-                    V_shared: 3,
++                    K_shared: 2,
++                    V_shared: 2,
+                     qk_acc_l0c: 2,
+                     pv_acc_l0c: 2,
+-                    S_ub: 3,
++                    S_ub: 2,
+                     P_nz_ub: 2,
+                     alpha_ub: 3,
+                     O_tmp_ub: 2,
+@@ -479,6 +478,7 @@
+             for local_mt in T.serial(M_TILES_PER_BLOCK):
+                 mt = bx * M_TILES_PER_BLOCK + local_mt
+                 T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
++                T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+ 
+                 init_m_l(m_ub, l_ub)
+                 clear_O_ub(O_ub)

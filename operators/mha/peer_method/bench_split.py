@@ -27,7 +27,10 @@ def main():
     p.add_argument('--stream-scan', action='store_true')
     p.add_argument('--unified', action='store_true')
     p.add_argument('--pr3896', action='store_true')
+    p.add_argument('--minimal', action='store_true')
     a = p.parse_args()
+    if a.minimal:
+        a.pr3896 = True
     if a.pr3896:
         a.unified = a.main_scan = a.pipeline_scan = True
         a.all = True
@@ -68,6 +71,9 @@ def main():
             else:
                 from unified import preflight as unified_preflight
             unified_preflight(a.output/'unified-preflight')
+            if a.minimal:
+                from pr3896.minimal import preflight as minimal_preflight
+                minimal_preflight(a.output/'minimal-preflight')
         if a.dn_scan:
             from dn_candidate import preflight
             preflight(a.output/'dn-preflight',include_nz=a.dn_nz_scan)
@@ -101,6 +107,9 @@ def main():
                 if a.pr3896:
                     from pr3896.optimized_core import build_candidates as build_unified
                     candidates['pr3896_optimized'] = build_unified(qn,kn,output)['dn_unified']
+                    if a.minimal:
+                        from pr3896.minimal import build_candidates as build_minimal
+                        candidates.update(build_minimal(qn,kn,output))
                 else:
                     from unified import build_candidates as build_unified
                     candidates.update(build_unified(qn,kn,output))
