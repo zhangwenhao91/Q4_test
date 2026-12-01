@@ -616,3 +616,21 @@ git pull --ff-only
 原有计算宏、main直出及main_with_lse低层路径不变；新增main_partial独立表达部分计算。对10组规格（含尾块）×2/28/32核共30个分区，编译前常量特化后的main_partial AST与前版partial_tree生成kernel完全一致（仅函数名规范化）。所有原计算宏与两条旧设备路径AST亦相同。Black、Ruff检查通过。这些静态检查不能替代设备验证。
 
 work_plan新增attention_impl=direct_dsl，与已有merge_impl=direct_dsl共同标记全直接DSL版本。output_dir现在输出work_plan.json及编译器生成C++，不再输出动态生成的dn_unified.py；完整可读源码就是optimized_core.py。旧实验工具做兼容性修补，但最小删减实验仍停止。第一轮已验证清理版可在提交1c1d326取得；本次新DSL尚无NPU实测，下一步执行git pull --ff-only后bash run_optimized.sh pr3896，贴回main-kernel或完整异常。
+### 全直接DSL版首轮设备回归通过
+
+6326a88的8规格结果已归档[captures/20261201_pr3896_all_direct_dsl](captures/20261201_pr3896_all_direct_dsl)。48条正式精度记录全部通过，同时满足PR相对误差指标；本批没有附CPU预检查输出，不另计数。全部work_plan标记attention_impl=direct_dsl、merge_impl=direct_dsl，确认测量已切换至全直接DSL源码。
+
+| Q×KV | 优化版 / us | AC / us | AC/优化版 |
+| --- | ---: | ---: | ---: |
+| 128×128 | 3.9682 | 6.7800 | 1.7086× |
+| 1024×1024 | 9.4288 | 13.8888 | 1.4730× |
+| 4096×4096 | 34.3374 | 42.7568 | 1.2452× |
+| 7168×7168 | 79.8352 | 82.5092 | 1.0335× |
+| 4097×4096 | 36.8088 | 42.4892 | 1.1543× |
+| 8192×16384 | 201.3532 | 210.1112 | 1.0435× |
+| 32768×32768 | 1512.8946 | 1546.3698 | 1.0221× |
+| 65536×65536 | 5970.1224 | 6102.7488 | 1.0222× |
+
+全部8规格在msprof、Event和wall计时下均领先AC。与前一轮1c1d326清理版单进程数据比较，未见明显性能退化；该历史比较不是同进程A/B，也不宣称性能改善来自本次重构。当前版仅完成本批一个进程，不沿用旧源码三进程报告作为新版三进程验证。
+
+规范性整理的两阶段设备回归现均通过：第一轮清理接口/冗余，第二轮移除活跃算子的AST和动态源码导入。当前交付文件保持operators/mha/pr3896/optimized_core.py；测试入口仍是bash run_optimized.sh pr3896。测试条件仍限定28 AIC、cached、BF16输入、TL FP32输出/AC BF16输出、非因果无dropout及按长度特化。未重新启动已取消的最小删减实验，也不改变原PR快照。
