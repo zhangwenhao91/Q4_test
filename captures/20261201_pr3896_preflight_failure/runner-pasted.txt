@@ -1,0 +1,135 @@
+(zwh) root@ubuntu162:/home/z30086261/Q4_test# bash run_optimized.sh pr3896
+Pinned FA Python/C++ bridge: /home/z30086261/Q4_test/third_party/ac-bridge-ba516241
+MHA environment ready; physical devices=4, logical target=0
+Results: /home/z30086261/Q4_test/results/mha-split-kv/20261201-171330-pr3896-3608851
+2026-12-01 17:13:34  [TileLang:tilelang.language.eager.builder:CRITICAL] (builder.py:1787): Failed to build prim_func from main
+args={'Q': Q, 'K': K, 'V': V, 'O': O}
+source=def make_closure(BC, BR, D, M_TILES_PER_BLOCK, NUM_BLOCKS, NUM_KV_BLOCKS, PIPELINE_STAGES, ROWS, accum_dtype, clear_O_ub, dtype, finalize_cast, finalize_fp32, init_m_l, is_cast_out, kv_step, out_dtype):
+
+    def main(__tb):
+        __tb_fl = '/home/z30086261/Q4_test/results/mha-split-kv/20261201-171330-pr3896-3608851/run/unified-preflight/q128-k256/dn_unified.py'
+        __tb_fn = 'main'
+        __tb.set_fileline(__tb_fl, 184, __tb_fn)
+
+        def main(Q, K, V, O, **__kwargs):
+            __tb.set_fileline(__tb_fl, 184, __tb_fn)
+            Q = __tb.arg('Q', Q)
+            __tb.set_fileline(__tb_fl, 184, __tb_fn)
+            K = __tb.arg('K', K)
+            __tb.set_fileline(__tb_fl, 184, __tb_fn)
+            V = __tb.arg('V', V)
+            __tb.set_fileline(__tb_fl, 184, __tb_fn)
+            O = __tb.arg('O', O)
+            __tb.set_fileline(__tb_fl, 185, __tb_fn)
+            if __tb.skip_kernel_ctx():
+                __tb.set_fileline(__tb_fl, 185, __tb_fn)
+                return
+            __tb.set_fileline(__tb_fl, 185, __tb_fn)
+            with __tb.ctx_with(__tb.resolve_call(__tb.rval('T', T).Kernel)(__tb.rval('NUM_BLOCKS', NUM_BLOCKS))) as bx:
+                __tb.set_fileline(__tb_fl, 186, __tb_fn)
+                Q_shared = __tb.bind('Q_shared', __tb.resolve_call(__tb.rval('T', T).alloc_l1)((__tb.rval('BR', BR), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 187, __tb_fn)
+                K_shared = __tb.bind('K_shared', __tb.resolve_call(__tb.rval('T', T).alloc_l1)((__tb.rval('BC', BC), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 188, __tb_fn)
+                V_shared = __tb.bind('V_shared', __tb.resolve_call(__tb.rval('T', T).alloc_l1)((__tb.rval('BC', BC), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 189, __tb_fn)
+                P_shared = __tb.bind('P_shared', __tb.resolve_call(__tb.rval('T', T).alloc_l1)((__tb.rval('BC', BC), __tb.rval('BR', BR)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 190, __tb_fn)
+                qk_a_l0 = __tb.bind('qk_a_l0', __tb.resolve_call(__tb.rval('T', T).alloc_l0a)((__tb.rval('BC', BC), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 191, __tb_fn)
+                qk_b_l0 = __tb.bind('qk_b_l0', __tb.resolve_call(__tb.rval('T', T).alloc_l0b)((__tb.rval('BR', BR), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 192, __tb_fn)
+                pv_a_l0 = __tb.bind('pv_a_l0', __tb.resolve_call(__tb.rval('T', T).alloc_l0a)((__tb.rval('BC', BC), __tb.rval('BR', BR)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 193, __tb_fn)
+                pv_b_l0 = __tb.bind('pv_b_l0', __tb.resolve_call(__tb.rval('T', T).alloc_l0b)((__tb.rval('BC', BC), __tb.rval('D', D)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 194, __tb_fn)
+                qk_acc_l0c = __tb.bind('qk_acc_l0c', __tb.resolve_call(__tb.rval('T', T).alloc_l0c)((__tb.rval('BC', BC), __tb.rval('BR', BR)), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 195, __tb_fn)
+                pv_acc_l0c = __tb.bind('pv_acc_l0c', __tb.resolve_call(__tb.rval('T', T).alloc_l0c)((__tb.rval('BR', BR), __tb.rval('D', D)), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 196, __tb_fn)
+                S_ub = __tb.bind('S_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('BC', BC), __tb.rval('ROWS', ROWS)), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 197, __tb_fn)
+                P_nz_ub = __tb.bind('P_nz_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('BC', BC) + 1, __tb.rval('ROWS', ROWS)), __tb.rval('dtype', dtype)))
+                __tb.set_fileline(__tb_fl, 198, __tb_fn)
+                __tb.eval(__tb.resolve_call(__tb.rval('T', T).annotate_layout)({__tb.rval('P_nz_ub', P_nz_ub): __tb.resolve_call(__tb.rval('make_ascend_compact_nz_layout', make_ascend_compact_nz_layout))(__tb.rval('P_nz_ub', P_nz_ub))}))
+                __tb.set_fileline(__tb_fl, 199, __tb_fn)
+                O_tmp_ub = __tb.bind('O_tmp_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS), __tb.rval('D', D)), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 200, __tb_fn)
+                O_ub = __tb.bind('O_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS), __tb.rval('D', D)), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 201, __tb_fn)
+                m_ub = __tb.bind('m_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS),), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 202, __tb_fn)
+                l_ub = __tb.bind('l_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS),), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 203, __tb_fn)
+                alpha_ub = __tb.bind('alpha_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS),), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 204, __tb_fn)
+                old_m_ub = __tb.bind('old_m_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS),), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 205, __tb_fn)
+                row_sum_ub = __tb.bind('row_sum_ub', __tb.resolve_call(__tb.rval('T', T).alloc_shared)((__tb.rval('ROWS', ROWS),), __tb.rval('accum_dtype', accum_dtype)))
+                __tb.set_fileline(__tb_fl, 206, __tb_fn)
+                __tb.eval(__tb.resolve_call(__tb.rval('T', T).annotate_buffer_versions)({__tb.rval('K_shared', K_shared): 2, __tb.rval('V_shared', V_shared): 2, __tb.rval('qk_acc_l0c', qk_acc_l0c): 2, __tb.rval('pv_acc_l0c', pv_acc_l0c): 2, __tb.rval('S_ub', S_ub): 2, __tb.rval('P_nz_ub', P_nz_ub): 2, __tb.rval('alpha_ub', alpha_ub): 3, __tb.rval('O_tmp_ub', O_tmp_ub): 2}))
+                __tb.set_fileline(__tb_fl, 207, __tb_fn)
+                for __2 in __tb.ctx_for(__tb.iter_call(__tb.resolve_call(__tb.rval('T', T).serial), __tb.rval('M_TILES_PER_BLOCK', M_TILES_PER_BLOCK))):
+                    __tb.set_fileline(__tb_fl, 207, __tb_fn)
+                    local_mt = __tb.bind('local_mt', __2, loop_target=True)
+                    __tb.set_fileline(__tb_fl, 208, __tb_fn)
+                    mt = __tb.bind('mt', __tb.rval('bx', bx) * __tb.rval('M_TILES_PER_BLOCK', M_TILES_PER_BLOCK) + __tb.rval('local_mt', local_mt))
+                    __tb.set_fileline(__tb_fl, 209, __tb_fn)
+                    __tb.eval(__tb.resolve_call(__tb.rval('T', T).copy)(__tb.rval('Q', Q)[__tb.rval('mt', mt) * __tb.rval('BR', BR):(__tb.rval('mt', mt) + 1) * __tb.rval('BR', BR), 0:__tb.rval('D', D)], __tb.rval('Q_shared', Q_shared)[0:__tb.rval('BR', BR), 0:__tb.rval('D', D)]))
+                    __tb.set_fileline(__tb_fl, 210, __tb_fn)
+                    __tb.eval(__tb.resolve_call(__tb.rval('init_m_l', init_m_l))(__tb.rval('m_ub', m_ub), __tb.rval('l_ub', l_ub)))
+                    __tb.set_fileline(__tb_fl, 211, __tb_fn)
+                    __tb.eval(__tb.resolve_call(__tb.rval('clear_O_ub', clear_O_ub))(__tb.rval('O_ub', O_ub)))
+                    __tb.set_fileline(__tb_fl, 212, __tb_fn)
+                    for __0 in __tb.ctx_for(__tb.iter_call(__tb.resolve_call(__tb.rval('T', T).Pipelined), __tb.rval('NUM_KV_BLOCKS', NUM_KV_BLOCKS), num_stages=__tb.rval('PIPELINE_STAGES', PIPELINE_STAGES), annotations={'enable_offset': True})):
+                        __tb.set_fileline(__tb_fl, 212, __tb_fn)
+                        kv = __tb.bind('kv', __0, loop_target=True)
+                        __tb.set_fileline(__tb_fl, 213, __tb_fn)
+                        __tb.eval(__tb.resolve_call(__tb.rval('kv_step', kv_step))(__tb.rval('kv', kv), __tb.rval('K', K), __tb.rval('V', V), __tb.rval('Q_shared', Q_shared), __tb.rval('K_shared', K_shared), __tb.rval('V_shared', V_shared), __tb.rval('P_shared', P_shared), __tb.rval('qk_a_l0', qk_a_l0), __tb.rval('qk_b_l0', qk_b_l0), __tb.rval('pv_a_l0', pv_a_l0), __tb.rval('pv_b_l0', pv_b_l0), __tb.rval('qk_acc_l0c', qk_acc_l0c), __tb.rval('pv_acc_l0c', pv_acc_l0c), __tb.rval('S_ub', S_ub), __tb.rval('P_nz_ub', P_nz_ub), __tb.rval('O_tmp_ub', O_tmp_ub), __tb.rval('O_ub', O_ub), __tb.rval('m_ub', m_ub), __tb.rval('l_ub', l_ub), __tb.rval('alpha_ub', alpha_ub), __tb.rval('old_m_ub', old_m_ub), __tb.rval('row_sum_ub', row_sum_ub)))
+                    __tb.set_fileline(__tb_fl, 214, __tb_fn)
+                    for __1 in __tb.ctx_if(__tb.rval('is_cast_out', is_cast_out)):
+                        __tb.set_fileline(__tb_fl, 214, __tb_fn)
+                        for _ in __tb.ctx_then(__1):
+                            __tb.set_fileline(__tb_fl, 215, __tb_fn)
+                            O_cast_ub = __tb.bind('O_cast_ub', __tb.resolve_call(__tb.rval('T', T).view)(__tb.rval('O_ub', O_ub), (__tb.rval('ROWS', ROWS) * 2, __tb.rval('D', D)), dtype=__tb.rval('out_dtype', out_dtype)))
+                            __tb.set_fileline(__tb_fl, 216, __tb_fn)
+                            __tb.eval(__tb.resolve_call(__tb.rval('finalize_cast', finalize_cast))(__tb.rval('mt', mt), __tb.rval('O', O), __tb.rval('O_ub', O_ub), __tb.rval('O_cast_ub', O_cast_ub), __tb.rval('l_ub', l_ub)))
+                        __tb.set_fileline(__tb_fl, 214, __tb_fn)
+                        for _ in __tb.ctx_else(__1):
+                            __tb.set_fileline(__tb_fl, 218, __tb_fn)
+                            __tb.eval(__tb.resolve_call(__tb.rval('finalize_fp32', finalize_fp32))(__tb.rval('mt', mt), __tb.rval('O', O), __tb.rval('O_ub', O_ub), __tb.rval('l_ub', l_ub)))
+        return main
+    return main
+Traceback (most recent call last):
+  File "/home/z30086261/Q4_test/operators/mha/peer_method/bench_split.py", line 222, in <module>
+    main()
+  File "/home/z30086261/Q4_test/operators/mha/peer_method/bench_split.py", line 70, in main
+    unified_preflight(a.output/'unified-preflight')
+  File "/home/z30086261/Q4_test/operators/mha/pr3896/optimized_core.py", line 426, in preflight
+    functions = build_candidates(qn, kn, Path(output_dir) / f'q{qn}-k{kn}', force_cores=cores)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/z30086261/Q4_test/operators/mha/pr3896/optimized_core.py", line 404, in build_candidates
+    kernel = tilelang.compile(module.flash_attention_fwd(q_len, kv_len, head_dim=128, num_blocks=work['cores'] if direct else None, out_dtype='float32', return_lse=not direct), out_idx=-1 if direct else [-2, -1], pass_configs=flags)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/z30086261/Q4_test/results/mha-split-kv/20261201-171330-pr3896-3608851/run/unified-preflight/q128-k256/dn_unified.py", line 183, in flash_attention_fwd
+    @T.prim_func
+     ^^^^^^^^^^^
+  File "/root/miniconda3/envs/zwh/lib/python3.12/site-packages/tilelang/language/eager/builder.py", line 1790, in prim_func
+    return impl(func) if func is not None else impl
+           ^^^^^^^^^^
+  File "/root/miniconda3/envs/zwh/lib/python3.12/site-packages/tilelang/language/eager/builder.py", line 1788, in impl
+    raise e
+  File "/root/miniconda3/envs/zwh/lib/python3.12/site-packages/tilelang/language/eager/builder.py", line 1781, in impl
+    ir_gen.gen(builder)(**annot)
+  File "/home/z30086261/Q4_test/results/mha-split-kv/20261201-171330-pr3896-3608851/run/unified-preflight/q128-k256/dn_unified.py", line 213, in main
+    kv_step(kv, K, V, Q_shared, K_shared, V_shared, P_shared, qk_a_l0, qk_b_l0, pv_a_l0, pv_b_l0, qk_acc_l0c, pv_acc_l0c, S_ub, P_nz_ub, O_tmp_ub, O_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
+  File "/root/miniconda3/envs/zwh/lib/python3.12/site-packages/tilelang/language/eager/builder.py", line 1065, in __call__
+    res = self.ir_gen.gen(builder)(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/z30086261/Q4_test/results/mha-split-kv/20261201-171330-pr3896-3608851/run/unified-preflight/q128-k256/dn_unified.py", line 121, in kv_auto
+    qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
+  File "/root/miniconda3/envs/zwh/lib/python3.12/site-packages/tilelang/language/eager/builder.py", line 1065, in __call__
+    res = self.ir_gen.gen(builder)(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: make_closure.<locals>.qk.<locals>.qk() takes 7 positional arguments but 8 were given
+[ERROR] 2026-12-01-17:13:41 (PID:3610485, Device:0, RankID:-1) ERR99999 UNKNOWN applicaiton exception

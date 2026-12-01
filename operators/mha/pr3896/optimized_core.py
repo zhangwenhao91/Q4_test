@@ -130,7 +130,7 @@ def flash_attention_fwd(q_len, kv_len, head_dim=128, *, out_dtype='bfloat16', so
 
     @T.macro
     def kv_auto(kv, K, V, Q_shared, K_shared, V_shared, P_shared, qk_a_l0, qk_b_l0, pv_a_l0, pv_b_l0, qk_acc_l0c, pv_acc_l0c, S_ub, P_nz_ub, O_tmp_ub, O_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):
-        qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
+        qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
         softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
         pack_p(P_nz_ub, P_shared)
         pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
@@ -219,6 +219,7 @@ def flash_attention_fwd(q_len, kv_len, head_dim=128, *, out_dtype='bfloat16', so
                 for local_mt in T.serial(M_TILES_PER_BLOCK):
                     mt = bx * M_TILES_PER_BLOCK + local_mt
                     T.copy(Q[mt * BR:(mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                     init_m_l(m_ub, l_ub)
                     clear_O_ub(O_ub)
                     for kv in T.Pipelined(NUM_KV_BLOCKS, num_stages=PIPELINE_STAGES, annotations={'enable_offset': True}):
@@ -257,6 +258,7 @@ def flash_attention_fwd(q_len, kv_len, head_dim=128, *, out_dtype='bfloat16', so
             for local_mt in T.serial(M_TILES_PER_BLOCK):
                 mt = bx * M_TILES_PER_BLOCK + local_mt
                 T.copy(Q[mt * BR:(mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+                T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                 init_m_l(m_ub, l_ub)
                 clear_O_ub(O_ub)
                 for kv in T.Pipelined(NUM_KV_BLOCKS, num_stages=PIPELINE_STAGES, annotations={'enable_offset': True}):

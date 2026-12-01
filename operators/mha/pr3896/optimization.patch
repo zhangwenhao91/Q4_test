@@ -1,6 +1,6 @@
 --- a/examples/ascend/flash_attention/core.py
 +++ b/examples/ascend/flash_attention/core.py
-@@ -1,233 +1,135 @@
+@@ -1,369 +1,212 @@
 -"""Shared FlashAttention forward kernel builder for Ascend NPU (Cube + Vector).
 -
 -Both MHA and GQA reduce to the same per-tile computation::
@@ -312,14 +312,15 @@
 -        old_m_ub,
 -        row_sum_ub,
 -    ):
+-        qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
 +                    S.vsts(O_ub[i, c], updated, rescale_mask, 'NORM_B32')
 +
 +    @T.macro
 +    def kv_auto(kv, K, V, Q_shared, K_shared, V_shared, P_shared, qk_a_l0, qk_b_l0, pv_a_l0, pv_b_l0, qk_acc_l0c, pv_acc_l0c, S_ub, P_nz_ub, O_tmp_ub, O_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):
-         qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
++        qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
          softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
          pack_p(P_nz_ub, P_shared)
-@@ -235,135 +137,76 @@
+         pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
          accumulate_output(O_tmp_ub, O_ub, alpha_ub)
  
      @T.macro
@@ -488,7 +489,7 @@
                  T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
                  O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
                  O_ub = T.alloc_shared((ROWS, D), accum_dtype)
-@@ -372,89 +215,36 @@
+@@ -372,89 +215,37 @@
                  alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
                  old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
                  row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
@@ -511,6 +512,7 @@
 -                    T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
 -
 +                    T.copy(Q[mt * BR:(mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
++                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                      init_m_l(m_ub, l_ub)
                      clear_O_ub(O_ub)
 -
@@ -592,7 +594,7 @@
              T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
              O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
              O_ub = T.alloc_shared((ROWS, D), accum_dtype)
-@@ -463,61 +253,196 @@
+@@ -463,61 +254,197 @@
              alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
              old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
              row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
@@ -615,6 +617,7 @@
 -                T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
 -
 +                T.copy(Q[mt * BR:(mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
++                T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                  init_m_l(m_ub, l_ub)
                  clear_O_ub(O_ub)
 -

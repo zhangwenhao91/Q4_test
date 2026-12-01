@@ -453,3 +453,8 @@ bash run_optimized.sh pr3896
 PR原版4097规格使用动态Q/KV符号编译；优化版仍按实际长度特化，不宣称保留一次动态编译覆盖多个长度的能力。原始PR动态API在只读快照中原样保留，不用新优化文件替换旧core的全部外部契约。本轮只准备了PR派生版本并完成本地源码哈希、生成AST与既有调度/SIMD辅助函数一致性检查，尚无新NPU精度、编译或性能数据；之前peer对照的结果不能冒充本轮PR直接对照结果。
 
 请回传unified-preflight、main-kernel行及完整异常。此前单文件mha_unified.py继续保留，但这轮应执行pr3896入口以确保真正测试PR直接原版和PR派生优化版。
+### PR派生版首轮预检查修复
+
+用户回传的首轮失败日志归档captures/20261201_pr3896_preflight_failure。df3c20c在Q128/KV256第一项预检查构建阶段抛出qk takes 7 positional arguments but 8 were given，未产生精度或性能结果。原因是迁移DN宏后调用处仍带原PR的Q_shared参数；原PR还在qk宏内部搬运Q，直接替换宏会漏掉常驻Q的加载。
+
+修复同时移除qk调用处多余参数，并在main/main_with_lse每个Q块的GM到L1搬运后、KV流水前增加Q_shared到qk_b_l0的常驻加载。同步更新optimization.patch，原PR源文件未改。本机核对所有宏调用数量（包含kv_step别名）、所有规格/尾块生成AST以及Q加载位置，并核验原PR哈希；NPU编译和数值结果仍需重跑bash run_optimized.sh pr3896。不将先前GQA派生优化结果当作本轮PR派生版的设备验证。
