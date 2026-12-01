@@ -12,9 +12,9 @@ from split_kv import generated_merge_source
 
 
 def plan(q_len,kv_len,available_cores):
-    if q_len%128 or kv_len%128 or min(q_len,kv_len,available_cores)<=0:
+    if kv_len%128 or min(q_len,kv_len,available_cores)<=0:
         raise ValueError('Initial stream partition requires positive aligned lengths and cores')
-    nq,nk = q_len//128,kv_len//128
+    nq,nk = (q_len+127)//128,kv_len//128
     cores = min(available_cores,nq)
     total = nq*nk
     maximum_work = (total+cores-1)//cores
@@ -23,9 +23,20 @@ def plan(q_len,kv_len,available_cores):
                 available_aic=available_cores,slots=slots,max_tasks_per_core=maximum_work)
 
 
+def allow_q_tail(tree):
+    """Use bounded global Q copies and ceil tile count; KV stays aligned."""
+    forward = next(n for n in tree.body if isinstance(n,ast.FunctionDef))
+    forward.body = [n for n in forward.body if not (isinstance(n,ast.Assert)
+                    and ast.unparse(n.test)=='q_len % BR == 0')]
+    for node in forward.body:
+        if isinstance(node,ast.Assign) and isinstance(node.targets[0],ast.Name) and node.targets[0].id=='NUM_M_TILES':
+            node.value = ast.parse('(q_len+BR-1)//BR',mode='eval').body
+    return ast.fix_missing_locations(tree)
+
+
 def partial_tree(q_len,kv_len,work):
     cores,slots,total,nk = [work[k] for k in ('cores','slots','total_tasks','kv_blocks')]
-    tree = candidate_tree(direct_nz=True)
+    tree = allow_q_tail(candidate_tree(direct_nz=True))
     forward = next(n for n in tree.body if isinstance(n,ast.FunctionDef))
     main = next(n for n in ast.walk(forward) if isinstance(n,ast.FunctionDef) and n.name=='main_with_lse')
     for arg in main.args.args:

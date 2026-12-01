@@ -24,6 +24,7 @@ def main():
     p.add_argument('--dn-scan', action='store_true')
     p.add_argument('--dn-nz-scan', action='store_true')
     p.add_argument('--stream-scan', action='store_true')
+    p.add_argument('--unified', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -45,11 +46,14 @@ def main():
     torch.npu.set_device(0)
     (a.output/'device.txt').write_text(str(torch.npu.get_device_properties(0)))
     fa, fa_meta = baseline._load_flash_attn()
-    cases = [c for c in baseline.BASELINE_CASES if a.stream_scan or c['q_len'] >= 4096]
+    cases = [c for c in baseline.BASELINE_CASES if a.unified or a.stream_scan or c['q_len'] >= 4096]
     if not a.all:
         cases = [c for c in cases if c['q_len'] == c['kv_len'] == 4096]
     results = []
     with torch.no_grad():
+        if a.unified:
+            from unified import preflight as unified_preflight
+            unified_preflight(a.output/'unified-preflight')
         if a.dn_scan:
             from dn_candidate import preflight
             preflight(a.output/'dn-preflight',include_nz=a.dn_nz_scan)
@@ -69,7 +73,10 @@ def main():
                                for label in ('dn_stream_merge32', 'dn_stream_merge64')}
                 print('[candidate-unsupported]', json.dumps(dict(q_len=qn, kv_len=kn,
                       candidates=unsupported)), flush=True)
-            if a.main_scan:
+            if a.unified:
+                from unified import build_candidates as build_unified
+                candidates.update(build_unified(qn,kn,output))
+            elif a.main_scan:
                 from main_candidates import build_candidates
                 if not a.stream_scan or stream_supported:
                     candidates.update(build_candidates(qn, kn, output, tune_pipeline=a.pipeline_scan,
