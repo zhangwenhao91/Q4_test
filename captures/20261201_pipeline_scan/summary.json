@@ -1,0 +1,73 @@
+{
+  "source": "User pasted main-kernel pipeline-scan result",
+  "code_revision": "8c369d7",
+  "q_len": 4096,
+  "kv_len": 4096,
+  "metadata": "cached",
+  "accuracy_checks": 15,
+  "accuracy_passed": 15,
+  "max_abs": 0.00046136975288391113,
+  "timings": {
+    "peer_original": {
+      "msprof_us": 54.0584,
+      "samples": [
+        54.3896,
+        54.0584,
+        54.0106
+      ],
+      "event_us": 53.27159762382507,
+      "wall_us": 56.30439845845103
+    },
+    "gqa_core": {
+      "msprof_us": 52.4188,
+      "samples": [
+        52.5226,
+        52.1308,
+        52.4188
+      ],
+      "event_us": 50.425201654434204,
+      "wall_us": 53.486693650484085
+    },
+    "gqa_s2": {
+      "msprof_us": 51.3514,
+      "samples": [
+        51.3514,
+        51.3124,
+        52.0974
+      ],
+      "event_us": 50.14045238494873,
+      "wall_us": 52.78364988043904
+    },
+    "gqa_s2_kv2": {
+      "msprof_us": 51.3606,
+      "samples": [
+        51.8032,
+        51.3606,
+        50.8378
+      ],
+      "event_us": 50.01479983329773,
+      "wall_us": 52.90479166433215
+    },
+    "gqa_s2_kv2_s2buf": {
+      "msprof_us": 50.9192,
+      "samples": [
+        51.2104,
+        50.9192,
+        50.5108
+      ],
+      "event_us": 49.65260028839111,
+      "wall_us": 52.77865566313267
+    },
+    "ascendc": {
+      "msprof_us": 42.6706,
+      "samples": [
+        42.6602,
+        42.7098,
+        42.6706
+      ],
+      "event_us": 41.72079861164093,
+      "wall_us": 45.186199713498354
+    }
+  },
+  "decision": "Best provisional candidate 50.9192us versus baseline54.0584us and AC42.6706us; no AC win; acquire pipe metrics before further fine tuning"
+}

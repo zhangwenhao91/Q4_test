@@ -105,3 +105,19 @@ bash run_optimized.sh pipeline-scan
 本轮同测peer原版、gqa_core及3条逐步候选：流水级数3改2；再将K/V从3版本改2；再将S_ub从3版本改2。alpha继续保留3版本，不重试历史明显退化的alpha双版本配置。此处是对新的GQA组合核心重测，不能直接沿用旧BF16输出环境的小幅收益。
 
 每条实现继续使用peer的msprof预热2、重复5；本轮同进程独立调用该测量3次，报告样本及其中位数，辅助Event/wall仍保留。它是初筛，非多进程确认。全部候选先检查seed42/43/44精度；不存在已经超过AC的结论。本地只验证配置改动和生成源码，NPU结果待执行。
+
+
+### 当前候选的管线采集
+
+流水扫描结果见captures/20261201_pipeline_scan/summary.json：15项精度检查通过，最快gqa_s2_kv2_s2buf为50.919微秒，较同轮原版54.058微秒减少5.81%，仍慢于AC42.671微秒。K/V双版本相对仅stages2无明确收益，S双版本的约0.4微秒差值仍需确认，不据单进程初筛替换默认实现。
+
+下一步分别采集原版、当前候选和AC的Level1 PipeUtilization，先完成普通计时，再在独立profile阶段采集，profile耗时不代替普通msprof基准：
+
+```bash
+git pull --ff-only
+bash run_optimized.sh profile-pipes
+```
+
+该入口只测S4096，先精度检查，通过后每侧预热30次，profiler wait1/warmup1/active3，每step调用10次，预期每侧采集30次。需要torch_npu的Level1/PipeUtilization接口；不静默降级到Level0。
+
+请贴回[pipe-profile]汇总行和[main-kernel]行，或失败异常。run/q4096-kv4096/profile/pipe_summary.json保存按内核分组的CSV数值汇总，并保留全部原始CSV/trace。指标不存在时不能推断对应管线瓶颈。管线时间可以重叠，不能相加或用总耗时减某项推断空闲；聚合指标也不能代替精确时间线。

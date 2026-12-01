@@ -19,6 +19,7 @@ def main():
     p.add_argument('--merge-scan', action='store_true')
     p.add_argument('--main-scan', action='store_true')
     p.add_argument('--pipeline-scan', action='store_true')
+    p.add_argument('--profile-pipes', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -59,6 +60,11 @@ def main():
                     if kn % (128*splits) == 0:
                         for rows in ((16, 32, 64) if a.merge_scan else (16,)):
                             candidates[f'split{splits}_merge{rows}'] = build(qn, kn, splits, output, merge_rows=rows)
+            if a.profile_pipes:
+                candidates = {label: fn for label, fn in candidates.items()
+                              if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
+                if 'gqa_s2_kv2_s2buf' not in candidates:
+                    raise RuntimeError('Pipe profiling requires the pipeline candidate at an aligned Q')
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):
@@ -127,6 +133,9 @@ def main():
             results.append(row)
             (a.output/'summary.json').write_text(json.dumps(results, indent=2))
             print('[main-kernel]' if a.main_scan else '[split-kv]', json.dumps(row), flush=True)
+            if a.profile_pipes:
+                from profile_pipes import collect
+                collect(functions, output/'profile')
     print('Screening completed; candidates require repeated confirmation before adoption.')
 
 
