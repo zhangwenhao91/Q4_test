@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 : "${ASCEND_HOME_PATH:?Source CANN first}"
 source operators/mha/env_recovered.sh
 MODE="${1:-smoke}"
-case "$MODE" in smoke) EXTRA=();; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|all]'; exit 2;; esac
+case "$MODE" in smoke) EXTRA=();; merge-scan) EXTRA=(--merge-scan);; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|merge-scan|all]'; exit 2;; esac
 OUT="$(pwd)/results/mha-split-kv/$(date +%Y%m%d-%H%M%S)-$MODE-$$"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/runner.log") 2>&1

@@ -1,0 +1,39 @@
+{
+  "source": "User pasted NPU log; full raw profiler capture not provided",
+  "run_directory": "results/mha-split-kv/20261201-110514-smoke-1937072",
+  "code_revision": "0384adf",
+  "q_len": 4096,
+  "kv_len": 4096,
+  "metadata": "cached",
+  "accuracy_checks": 9,
+  "accuracy_passed": 9,
+  "max_abs_by_label": {
+    "peer_original": 0.00046136975288391113,
+    "split2": 0.0004613548517227173,
+    "split4": 0.0005062222480773926
+  },
+  "timings": {
+    "peer_original": {
+      "msprof_us": 54.2036,
+      "full_chain_event_us": 53.120601177215576,
+      "full_chain_wall_us": 54.942851420491934
+    },
+    "split2": {
+      "msprof_us": 56.0376,
+      "full_chain_event_us": 54.87059950828552,
+      "full_chain_wall_us": 56.66895303875208
+    },
+    "split4": {
+      "msprof_us": 62.3076,
+      "full_chain_event_us": 60.23924946784973,
+      "full_chain_wall_us": 62.26934492588043
+    },
+    "ascendc": {
+      "msprof_us": 42.915,
+      "full_chain_event_us": 41.346949338912964,
+      "full_chain_wall_us": 43.19325089454651
+    }
+  },
+  "decision": "Both candidates are slower than peer_original and AscendC; do not adopt",
+  "scheduler_warning": "Z3 unsat fallback to topological sort was logged; attribution to a particular kernel not verified"
+}

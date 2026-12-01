@@ -59,3 +59,17 @@ smoke只测Q=KV=4096；all覆盖peer AC对比中尚未胜出的6个中大规格�
 输出在results/mha-split-kv目录：runner.log打印[split-kv]行，run/summary.json包含精度及耗时，生成的部分内核源码按规格保存。额外保存do_bench及其profiler源码，并记录覆盖完整两内核调用链的Event和wall辅助耗时。必须核对msprof是否合计两个内核，不能仅凭一个较小的msprof数值宣布超过AC。辅助计时不替代本次指定的peer方法。
 
 本地验证了生成源码语法、KV分区及输出索引覆盖、LSE合并公式。当前无NPU，尚未验证DSL编译、设备精度或性能收益；存在拆分额外搬运和合并开销导致变慢的可能。
+
+
+### 合并分块诊断
+
+首轮S4096结果已存captures/20261201_splitkv_smoke/summary.json。9项精度通过；原版54.204微秒，split2为56.038、split4为62.308微秒，AC为42.915微秒。两候选均未采用。日志的Z3调度回退不能当作编译失败，也不能据此确定性能退化原因。
+
+下一轮仅在S4096扫描合并分块16/32/64行，并分别测部分Attention和合并内核，完整两内核计时仍为主判据：
+
+```bash
+git pull --ff-only
+bash run_optimized.sh merge-scan
+```
+
+输出components记录单独阶段耗时，isolated_sum_us仅供诊断；独立测量可能改变缓存与调度，不能用阶段和替代完整调用链耗时。所有候选继续先检查seed42/43/44精度。该扫描尚未NPU验证。

@@ -62,12 +62,11 @@ def generated_source(splits):
     return preamble + source + '\n'
 
 
-def generated_merge_source(q_len, splits):
+def generated_merge_source(q_len, splits, rows=16):
     """Emit an explicit SSA reduction; no SIMD values escape a loop frame."""
-    if q_len <= 0 or splits not in (2, 4):
+    if q_len <= 0 or splits not in (2, 4) or rows not in (16, 32, 64):
         raise ValueError('Invalid merge configuration')
     q_pad = ((q_len + 127)//128)*128
-    rows = 16
     lines = [
         'def merge_program():',
         '    @T.prim_func',
@@ -113,13 +112,13 @@ def generated_merge_source(q_len, splits):
     return '\n'.join(lines)
 
 
-def build(q_len, kv_len, splits, output_dir):
+def build(q_len, kv_len, splits, output_dir, merge_rows=16):
     import tilelang
     import tilelang.ascend.language as T
-    source = generated_source(splits) + '\n' + generated_merge_source(q_len, splits)
+    source = generated_source(splits) + '\n' + generated_merge_source(q_len, splits, merge_rows)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir/f'split_kv_{splits}.py'
+    path = output_dir/f'split_kv_{splits}_merge{merge_rows}.py'
     path.write_text(source, encoding='utf-8')
     name = 'q4_split_kv_' + hashlib.sha256(source.encode()).hexdigest()[:12]
     spec = importlib.util.spec_from_file_location(name, path)
@@ -136,4 +135,6 @@ def build(q_len, kv_len, splits, output_dir):
     def run(q, k, v):
         parts, lse = partial(q, k, v)
         return merge(parts, lse)
+    run.partial = partial
+    run.merge = merge
     return run

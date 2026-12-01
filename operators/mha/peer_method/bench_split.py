@@ -16,6 +16,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--all', action='store_true')
+    p.add_argument('--merge-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -50,7 +51,8 @@ def main():
             candidates = {'peer_original': kernel}
             for splits in (2, 4):
                 if kn % (128*splits) == 0:
-                    candidates[f'split{splits}'] = build(qn, kn, splits, output)
+                    for rows in ((16, 32, 64) if a.merge_scan else (16,)):
+                        candidates[f'split{splits}_merge{rows}'] = build(qn, kn, splits, output, merge_rows=rows)
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):
@@ -99,8 +101,18 @@ def main():
                     wall.append((time.perf_counter()-begin)*1e6/20)
                 timings[label] = dict(msprof_us=ms*1000, full_chain_event_us=statistics.median(event),
                                       full_chain_wall_us=statistics.median(wall))
+            components = {}
+            for label, fn in candidates.items():
+                if not hasattr(fn, 'partial'):
+                    continue
+                parts, lse = fn.partial(q, k, v)
+                torch.npu.synchronize()
+                partial_ms = baseline._bench_ms(lambda fn=fn: fn.partial(q, k, v))
+                merge_ms = baseline._bench_ms(lambda fn=fn: fn.merge(parts, lse))
+                components[label] = dict(partial_us=partial_ms*1000, merge_us=merge_ms*1000,
+                    isolated_sum_us=(partial_ms+merge_ms)*1000)
             row = dict(q_len=qn, kv_len=kn, metadata='cached', tl_output='float32', ac_output='bfloat16',
-                timings=timings, accuracy=records,
+                timings=timings, components=components, accuracy=records,
                 ac_over_candidate={label: timings['ascendc']['msprof_us']/t['msprof_us']
                                    for label, t in timings.items() if label!='ascendc'})
             results.append(row)
