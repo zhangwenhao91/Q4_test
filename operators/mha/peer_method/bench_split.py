@@ -21,6 +21,7 @@ def main():
     p.add_argument('--pipeline-scan', action='store_true')
     p.add_argument('--profile-pipes', action='store_true')
     p.add_argument('--group-scan', action='store_true')
+    p.add_argument('--dn-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -47,6 +48,9 @@ def main():
         cases = [c for c in cases if c['q_len'] == c['kv_len'] == 4096]
     results = []
     with torch.no_grad():
+        if a.dn_scan:
+            from dn_candidate import preflight
+            preflight(a.output/'dn-preflight')
         for cfg in cases:
             qn, kn = cfg['q_len'], cfg['kv_len']
             output = a.output/f'q{qn}-kv{kn}'
@@ -71,6 +75,11 @@ def main():
                 candidates = {label: fn for label, fn in candidates.items()
                               if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
                 candidates.update(build_grouped(qn, kn, output))
+            if a.dn_scan:
+                from dn_candidate import build_candidates as build_dn
+                candidates = {label: fn for label, fn in candidates.items()
+                              if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
+                candidates.update(build_dn(qn,kn,output))
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):

@@ -189,3 +189,24 @@ git push
 - attention/flash_attn/op_kernel/arch35/flash_attn_block_vec_dn.h（532行起）：首/中/末块输出更新。
 
 源码阅读没有产生新的NPU性能结果，也不能仅凭聚合计数证明全部8微秒差距来自布局。
+
+
+## AC DN布局原型
+
+按AC源码分析新增dn_candidate.py，默认基线文件不改。该原型迁移得分布局及归约方向，不宣称已经复现AC全部流水：
+
+- 首个GEMM为KQ转置，L0C逻辑形状[KV,Q]，Fixpipe通过T.dual_copy([BC,BR]到[BC,BR/2])进行N方向拆分。
+- Q常驻L0B，SIMD每lane对应一个query，跨KV循环累计max和sum，替代原TL逐query的横向vcmax/vcadd；跨循环寄存器显式使用S.alloc_var。
+- 概率在UB按[KV,Q/2]写为BF16，再由TL的UB到L1路径完成ND/NZ转换，拼成P转置；PV用transpose_A=True得到正常[Q,D]，输出更新及FP32输出保持不变。首版尚未采用AC直接打包NZ的VF，存在额外转换开销。
+- 沿用当前候选的stages2与缓冲配置，不在同一轮加入手动任务流水，也没有PyTorch数值拼接或输出转置。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh dn-scan
+```
+
+先在Q128/KV256非方阵场景对CPU FP32参考检查三个种子（relative L2<=0.01、max_abs<=0.02及shape/dtype/finite），通过后进入Q4096/KV4096，对照peer原版、当前最佳GQA核心和DN原型。正式规格继续沿用peer精度判据和cached AC、msprof2/5三次测量中位数，并保留Event/wall辅助计时。
+
+贴回[dn-preflight]、[main-kernel]行；失败提供完整异常。结果目录包含生成的dn_query_lanes.py及编译成功时的.cpp，便于检查实际Fixpipe方向及ND/NZ转换。当前仅支持静态128对齐Q/KV、D128及正缩放；未声称动态规格或全部用例覆盖。
+
+本地核对了固定TL API的N-split与transpose_A支持，验证了生成AST、常驻Q缓冲位置及非方阵数学等价性。由于没有NPU，设备DSL编译、精度和性能尚待执行；不能因参考AC就认为已经有收益或已经超过AC。
