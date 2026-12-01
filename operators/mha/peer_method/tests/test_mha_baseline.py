@@ -172,22 +172,9 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
         return kernel(q_t, k_t, v_t)
 
     def flashattn_fn():
-        mode = os.environ.get("MHA_FA_METADATA_MODE", "per_call")
-        if mode not in ("cached", "per_call"):
-            raise ValueError("Invalid MHA_FA_METADATA_MODE: " + mode)
-        if mode == "cached":
-            current_metadata = metadata
-        else:
-            current_metadata = flash_attn_metadata(
-                num_heads_q=1, num_heads_kv=1, head_dim=HEAD_DIM,
-                head_dim_v=HEAD_DIM, batch_size=1,
-                max_seqlen_q=q_len, max_seqlen_kv=kv_len,
-                mask_mode=0, win_left=-1, win_right=-1,
-                layout_q="BSND", layout_kv="BSND", layout_out="BSND",
-            )
         return flash_attn(
             q_bsnd, k_bsnd, v_bsnd,
-            metadata=current_metadata,
+            metadata=metadata,
             softmax_scale=scale,
             mask_mode=0,
             max_seqlen_q=q_len,

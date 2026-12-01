@@ -5,8 +5,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 source operators/mha/env_recovered.sh
 MODE="${1:-smoke}"
 case "$MODE" in smoke|all) ;; *) echo 'Usage: run.sh [smoke|all]'; exit 2;; esac
-METADATA="${2:-per_call}"
-case "$METADATA" in cached|per_call) ;; *) echo 'Metadata must be cached or per_call'; exit 2;; esac
+METADATA="${2:-cached}"
+case "$METADATA" in cached) ;; *) echo 'Only peer cached mode is active'; exit 2;; esac
 export MHA_FA_METADATA_MODE="$METADATA"
 OUT="${Q4_RESULT_DIR:-$(pwd)/results/mha-peer/$(date +%Y%m%d-%H%M%S)-$MODE-$METADATA-$$}"
 mkdir -p "$OUT"
