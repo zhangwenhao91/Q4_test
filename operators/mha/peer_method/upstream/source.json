@@ -5,9 +5,9 @@
     "test_mha.py": "084674d51b9483475492e107a4a9a63ef2fb992e221a26985b4abe5afec64b66",
     "test_mha_baseline.py": "696e2531f5bb9ac15ed55037dab5f11f011ae90d5d49dde7b7b88496af66cbe9"
   },
-  "adaptation": "tests/test_mha_baseline.py: regenerate metadata within timed callable; other test unchanged",
+  "adaptation": "execution copy selects cached or per_call via MHA_FA_METADATA_MODE; upstream originals unchanged",
   "adapted_sha256": {
     "test_mha.py": "084674d51b9483475492e107a4a9a63ef2fb992e221a26985b4abe5afec64b66",
-    "test_mha_baseline.py": "0df2474cd2eaeb52a6ebb26b9d001fc7b495acd5da98daa8cda02b33d1613a3e"
+    "test_mha_baseline.py": "099760bd22b56159d4b4e7a31b9d381e75af6cc59650928f406709681d034328"
   }
 }

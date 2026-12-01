@@ -5,10 +5,14 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 source operators/mha/env_recovered.sh
 MODE="${1:-smoke}"
 case "$MODE" in smoke|all) ;; *) echo 'Usage: run.sh [smoke|all]'; exit 2;; esac
-OUT="$(pwd)/results/mha-peer/$(date +%Y%m%d-%H%M%S)-$MODE-$$"
+METADATA="${2:-per_call}"
+case "$METADATA" in cached|per_call) ;; *) echo 'Metadata must be cached or per_call'; exit 2;; esac
+export MHA_FA_METADATA_MODE="$METADATA"
+OUT="${Q4_RESULT_DIR:-$(pwd)/results/mha-peer/$(date +%Y%m%d-%H%M%S)-$MODE-$METADATA-$$}"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/runner.log") 2>&1
-echo "Results: $OUT"
+echo "Results: $OUT; metadata=$METADATA"
+printf '%s\n' "$METADATA" > "$OUT/metadata_mode.txt"
 python - <<'PY'
 import hashlib, json
 from pathlib import Path

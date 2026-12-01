@@ -17,7 +17,7 @@ CPU端FP32计算参考Attention后转BF16。输出shape、dtype须匹配，无Na
 
 每规格3个独立进程，每进程预热100次、10轮、每轮100次。保存Event和wall耗时，轮次及进程均取中位数；轮换实现测量顺序。AC/TL>1表示TL更快。
 
-AC仅测per_call：每次调用重新生成metadata，生成开销计入Event/wall耗时。不执行或汇总cached模式，不能把per_call差距当作纯Attention内核差距。每个长度测3个独立进程。
+AC支持per_call与cached两种模式：前者每次生成metadata并计时，后者提前生成并复用、排除生成耗时。不能把per_call差距当作纯Attention内核差距。原方法每规格每模式测3个独立进程。
 
 ## NPU服务器重跑
 
@@ -76,8 +76,40 @@ bash operators/mha/peer_method/run.sh all
 
 保留对方的FP32 TL输出、BF16 AC输出；参考为NPU SDPA结果转FP32，逐元素allclose(rtol=atol=0.05)。保留其msprof_detail及30/500参数用于TL/SDPA性能测试，msprof及2/5用于AC对比，AC对比默认1轮。该结果不能作为同输出类型、CPU FP32参考或原Event方法的等价重测；AC性能脚本本身不核对AC结果精度，不声称补做了此项。
 
-按用户既定要求唯一调整数值执行边界：AC metadata移入每次计时调用内，使用per_call，区别于对方cached。对方原文件中的cached说明仍保留用于溯源，以此说明和执行版本为准。
+执行版本可选择cached或per_call；cached与对方提前生成metadata的边界一致，per_call将生成操作移入每次计时调用。upstream保留对方原文件用于溯源。
 
 外层运行脚本增加环境留档和JUnit检查，任何skip都不算完整通过。环境仍使用我们固定版本的AC依赖，不假定与对方服务器相同。完整运行含64K大规格，执行时间和内存占用会明显高于之前小规格。
 
 结果写入results/mha-peer独立目录。请把runner.log中[correctness]、[perf]行、pytest结尾及summary.txt贴到error.txt；失败提供完整异常。本地仅完成静态检查，NPU正确性及加速比待实测。
+
+
+## 四组统一重跑 最新入口
+
+本次按“原方法/对方方法 × per_call/cached”运行四组，覆盖各自完整规格。旧的仅per_call说明由本节及执行代码替代。
+
+```bash
+git pull --ff-only
+bash run_matrix.sh smoke
+# smoke所有组成功后：
+bash run_matrix.sh all
+```
+
+结果位于一个独立results/mha-matrix时间戳目录。原方法每模式包含aligned、tails两个子目录，对方方法每模式一个子目录，共6个子目录，汇总到根目录summary.txt；请把该summary.txt贴到error.txt。任何子任务失败会停止并保留日志，不生成完整矩阵成功结论。
+
+| 方法 | cached | per_call |
+|---|---|---|
+| 原方法 | 原版/PR、整块/非整块；BF16输出；Event计时；metadata生成不计时 | 相同规格和判据；metadata每次生成并计时 |
+| 对方方法 | 对方原始metadata复用方式；TL FP32/AC BF16；msprof | 相同规格和判据；metadata每次生成并计时 |
+
+对方方法仍保留其默认AC对比1轮、2/5计时参数，不擅自改为原方法的3进程、10轮。两种方法间还有源码、规格及输出类型差异，不能把加速比变化仅归因于计时器或metadata。
+
+需要单独重跑某组时：
+
+```bash
+bash operators/mha/pr3896/run.sh all cached
+bash operators/mha/pr3896/run.sh tails-all cached
+bash operators/mha/pr3896/run.sh all per_call
+bash operators/mha/pr3896/run.sh tails-all per_call
+bash operators/mha/peer_method/run.sh all cached
+bash operators/mha/peer_method/run.sh all per_call
+```
