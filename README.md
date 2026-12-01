@@ -511,3 +511,20 @@ bash run_optimized.sh minimal
 每个候选输出core.py、changes.patch、diff_stats.json及编译后kernel.cpp，可核对真实改动。请回传minimal-preflight、minimal-diff、main-kernel及异常。按全8规格中最差AC/TL筛选是否达标，不能逐规格拼接三个候选；只有同一个候选覆盖全部规格后，再做独立进程复测。若均不达标，下一步才引入原布局下任务均衡或DN布局的必要改动，并继续做删减对照。
 
 本机通过补丁生成数量、Python语法及原PR Softmax AST一致性检查；所有设备编译、精度与速度待测。保留动态接口是源码层面的能力，具体动态行为和迁移后的manual_schedule尚未做全覆盖设备验证。
+### 小补丁首轮结果与保留PR布局的任务均衡实验
+
+ca39265的8规格结果已归档captures/20261201_pr3896_minimal，120条正式精度记录全部通过。三个小补丁均未达到全规格AC/TL>=1。最强17行替换候选的AC/TL依次为128:1.6325、1024:1.3762、4096:0.8197、7168:0.9518、4097:0.8175、8192×16384:0.7640、32768:0.8800、65536:0.9261。故本轮不能交付为达标的最小版；已验证的optimized_core.py保持不变。
+
+下一轮minimal-balanced在17行候选上只加统一任务分区和LSE合并，仍保留PR的QK/PV布局、逐行Softmax、直接NZ概率生产和输出更新，不引入DN转置、四路query-lane Softmax。与当前完整优化版相比，减少的是计算核心改写；新增分区和合并代码仍然计入整体改动，不再称为17行补丁，也不声称全局最少。
+
+```bash
+cd /home/z30086261/Q4_test
+git pull --ff-only
+bash run_optimized.sh minimal-balanced
+```
+
+同轮测试PR原版、当前已验证完整优化版、minimal_balanced和AC。先核验完整优化版预检查，再以minimal_balanced检查Q/KV=128/256、384/512、257/512、321/512（强制可用核上限2，各3个种子），覆盖直出、跨核和尾块。随后测全部8规格，保留全部精度门槛和原计时口径。若失败立即停止；回传minimal-preflight、main-kernel及异常。
+
+minimal_balanced按同一公式在完整Q块可均分时直接输出，否则分配Q×KV任务并按LSE合并。此分支优化不承诺保留一次动态编译覆盖多个长度，按实际长度特化，新增这一能力变化也应计入最小改动取舍。原PR直接对照继续对4097使用动态符号。各生成目录保存core.py、changes.patch和C++；AST格式化会使文本diff行数膨胀，不将其直接作为算法改动规模。
+
+本机验证所有8规格及尾块在2/28/32核下的生成AST、宏参数数量，并逐项确认Softmax AST仍与PR原版完全一致；无本地NPU测量。本轮目的是判断保留PR计算布局、只加任务均衡是否已经足够，尚未完成NPU达标验证。

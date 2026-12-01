@@ -1,4 +1,5 @@
 """Small, auditable edits to the pinned PR; keep its layout and dynamic API."""
+import ast
 import difflib
 import hashlib
 import importlib.util
@@ -82,13 +83,14 @@ def build_candidates(q_len, kv_len, output_dir):
     return functions
 
 
-def preflight(output_dir):
+def preflight(output_dir, scheduled=False):
     import math
     import torch
     checks = []
-    for qn,kn in ((128,256),(257,512)):
+    cases = ((128,256),(384,512),(257,512),(321,512)) if scheduled else ((128,256),(257,512))
+    for qn,kn in cases:
         output = Path(output_dir)/f'q{qn}-kv{kn}'
-        functions = build_candidates(qn,kn,output)
+        functions = (build_scheduled(qn,kn,output,force_cores=2) if scheduled else build_candidates(qn,kn,output))
         for seed in (42,43,44):
             torch.manual_seed(seed)
             cpu = [torch.randn(n,128,dtype=torch.bfloat16) for n in (qn,kn,kn)]
@@ -110,3 +112,83 @@ def preflight(output_dir):
                 print('[minimal-preflight]',json.dumps(row),flush=True)
                 if not passed:
                     raise AssertionError('Minimal-change preflight failed: '+label)
+
+
+def scheduled_tree(q_len, kv_len, work, base_tree):
+    cores, slots, total, nk = [work[k] for k in ('cores', 'slots', 'total_tasks', 'kv_blocks')]
+    tree = base_tree
+    forward = next((n for n in tree.body if isinstance(n, ast.FunctionDef)))
+    main = next((n for n in ast.walk(forward) if isinstance(n, ast.FunctionDef) and n.name == 'main_with_lse'))
+    for arg in main.args.args:
+        if arg.arg in ('O', 'LSE'):
+            shape = f'({cores * slots * 128}, D)' if arg.arg == 'O' else f'({cores * slots * 128},)'
+            arg.annotation.args[0] = ast.parse(shape, mode='eval').body
+    kernel = next((n for n in main.body if isinstance(n, ast.With)))
+    kernel.items[0].context_expr.args[0] = ast.Constant(cores)
+    tile_loop = next((n for n in kernel.body if isinstance(n, ast.For)))
+    tile_body = tile_loop.body[1:]
+    for node in ast.walk(ast.Module(body=tile_body, type_ignores=[])):
+        if isinstance(node, ast.For) and isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Attribute) and (node.iter.func.attr == 'Pipelined'):
+            node.target = ast.Name(id='local_kv', ctx=ast.Store())
+            node.iter.args[0] = ast.parse('kv_end-kv_begin', mode='eval').body
+            node.body[0:0] = ast.parse('kv = kv_begin+local_kv').body
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id in ('store_lse', 'finalize_fp32', 'finalize_cast')):
+            node.args[0] = ast.parse(f'bx*{slots}+slot', mode='eval').body
+    shell = ast.parse(f'\nfor slot in T.serial({slots}):\n    mt = first_q+slot\n    kv_begin = T.max(task_begin,mt*{nk})-mt*{nk}\n    kv_end = T.min(task_end,(mt+1)*{nk})-mt*{nk}\n    if kv_begin < kv_end:\n        pass\n').body[0]
+    shell.body[-1].body = tile_body
+    index = kernel.body.index(tile_loop)
+    kernel.body[index:index + 1] = ast.parse(f'\ntask_begin = (bx*{total})//{cores}\ntask_end = ((bx+1)*{total})//{cores}\nfirst_q = task_begin//{nk}\n').body + [shell]
+    return ast.fix_missing_locations(tree)
+
+
+def build_scheduled(q_len, kv_len, output_dir, force_cores=None):
+    """PR layout/softmax + the 17-line patch + generic task balancing."""
+    import torch
+    import tilelang
+    from .optimized_core import plan, merge_tree, PREAMBLE
+    actual = int(torch.npu.get_device_properties(0).cube_core_num)
+    if force_cores is not None and not 0<force_cores<=actual:
+        raise ValueError('Invalid forced core count')
+    work = plan(q_len,kv_len,force_cores or actual)
+    work.update(available_aic=actual,forced_preflight_cores=force_cores)
+    direct = q_len%128==0 and work['q_tiles']%work['cores']==0
+    work.update(policy='pr_layout_balanced',mode='direct' if direct else 'stream',merge_rows=64)
+    text = source('stages2_flags_qresident')
+    text = text.replace('assert q_len > 0 and q_len % BR == 0','assert q_len > 0')
+    tree = ast.parse(text)
+    tree.body = [n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))
+                 and n.name in ('FwdTiling','flash_attention_fwd')]
+    if not direct:
+        tree = scheduled_tree(q_len,kv_len,work,tree)
+    text = PREAMBLE+'\n'+ast.unparse(tree)+'\n'
+    if not direct:
+        text += ast.unparse(merge_tree(q_len,work,64))+'\n'
+    output = Path(output_dir)/'minimal_balanced'
+    output.mkdir(parents=True,exist_ok=True)
+    path = output/'core.py'
+    path.write_text(text,encoding='utf-8')
+    original = (HERE/'upstream_49a5122/core.py').read_text(encoding='utf-8')
+    (output/'changes.patch').write_text(''.join(difflib.unified_diff(original.splitlines(True),
+        text.splitlines(True),fromfile='a/core.py',tofile='b/core.py')),encoding='utf-8')
+    name = 'q4_minimal_balanced_'+hashlib.sha256(text.encode()).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(name,path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    flags = {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH:True}
+    partial = tilelang.compile(module.flash_attention_fwd(q_len,kv_len,head_dim=128,
+        num_blocks=work['cores'] if direct else None,out_dtype='float32',return_lse=not direct),
+        out_idx=-1 if direct else [-2,-1],pass_configs=flags)
+    (output/'main.cpp').write_text(partial.get_kernel_source(),encoding='utf-8')
+    if direct:
+        def run(q,k,v):
+            return partial(q,k,v)
+    else:
+        merge = tilelang.compile(module.merge_program(),out_idx=-1,pass_configs=flags)
+        (output/'merge.cpp').write_text(merge.get_kernel_source(),encoding='utf-8')
+        def run(q,k,v):
+            parts,lse = partial(q,k,v)
+            return merge(parts,lse)
+        run.partial,run.merge = partial,merge
+    run.work_plan = work
+    return {'minimal_balanced':run}
