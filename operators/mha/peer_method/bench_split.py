@@ -31,10 +31,13 @@ def main():
     p.add_argument('--minimal-balanced', action='store_true')
     p.add_argument('--minimal-ablate', action='store_true')
     p.add_argument('--minimal-trim', action='store_true')
+    p.add_argument('--minimal-confirm', action='store_true')
     a = p.parse_args()
-    if a.minimal_trim:
+    if a.minimal_trim or a.minimal_confirm:
         a.minimal_ablate = True
     ablation_kinds = ('no_flags', 'no_qresident', 'no_flags_no_qresident') if a.minimal_trim else None
+    if a.minimal_confirm:
+        ablation_kinds = ('no_flags', 'no_qresident')
     if a.minimal or a.minimal_balanced or a.minimal_ablate:
         a.pr3896 = True
     if a.pr3896:
