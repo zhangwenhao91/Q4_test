@@ -226,3 +226,21 @@ bash run_optimized.sh dn-nz-scan
 两条DN均先执行非方阵CPU参考检查，再与peer原版、当前最佳和cached AC同轮测量。请贴回[dn-preflight]、[dn-codegen]及[main-kernel]。源码计数用于查找转换线索，不是运行时指令数；是否确实消除独立ND/NZ阶段需结合生成C++确认。
 
 当前仅通过本地NZ索引覆盖、生成AST及打包位模型检查，vpack/vsstb实际设备布局与性能待NPU验证。若直接NZ精度失败则立即停止，不绕过精度门槛。
+
+
+### Q乘KV任务负载均衡候选
+
+直接NZ数据归档captures/20261201_dn_nz_scan：非方阵6项及正式12项精度记录通过。DN ND版本63.982微秒，直接NZ版本51.380微秒，当前GQA候选51.077微秒，AC42.815微秒。直接NZ有效缩短该原型耗时，但没有超过AC或确立比当前最佳更快的msprof结果。
+
+下一轮按实际可用AIC数量划分扁平的Q-tile/KV-block任务，使用DN直接NZ核心计算各段，再由独立TL内核按LSE合并跨核部分结果。区别于此前将所有Q统一切成2/4份的split-KV；此方案只在任务分界处切分KV，试图改善整Q任务在可用核数上不整除时的负载。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh stream-scan
+```
+
+先运行Q384/KV512并强制2核的小规格CPU参考验证，确保至少一个Q块跨核且合并正确。通过后测试Q4096/KV4096，自动读取cube_core_num，最多使用Q块数对应的核数；若实际是28核，1024个任务每核分配36/37个。若32核则原Q块已整除，不预设该方案有收益。
+
+新增合并32/64行两候选，与peer、当前最佳、DN直接NZ和cached AC同轮比较。记录work_plans、完整两内核msprof/Event/wall，以及独立阶段耗时。额外合并、部分输出写出和每个Q片段流水启动成本可能抵消负载均衡收益；不能只看部分Attention或阶段和宣布成功。
+
+请贴回[stream-k-plan]、[stream-k-preflight]及[main-kernel]或完整异常。生成源码及编译成功的C++存于结果目录。当前仅支持静态128对齐规格，仍为FP32 TL输出，无PyTorch数值回退。本地已验证任务无遗漏/重叠、合并索引与生成语法，NPU编译、精度和性能待测试。

@@ -23,6 +23,7 @@ def main():
     p.add_argument('--group-scan', action='store_true')
     p.add_argument('--dn-scan', action='store_true')
     p.add_argument('--dn-nz-scan', action='store_true')
+    p.add_argument('--stream-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -52,6 +53,9 @@ def main():
         if a.dn_scan:
             from dn_candidate import preflight
             preflight(a.output/'dn-preflight',include_nz=a.dn_nz_scan)
+        if a.stream_scan:
+            from stream_kv import preflight as stream_preflight
+            stream_preflight(a.output/'stream-preflight')
         for cfg in cases:
             qn, kn = cfg['q_len'], cfg['kv_len']
             output = a.output/f'q{qn}-kv{kn}'
@@ -81,6 +85,14 @@ def main():
                 candidates = {label: fn for label, fn in candidates.items()
                               if label in ('peer_original', 'gqa_s2_kv2_s2buf')}
                 candidates.update(build_dn(qn,kn,output,include_nz=a.dn_nz_scan))
+            if a.stream_scan:
+                from dn_candidate import build_candidates as build_dn
+                from stream_kv import build_candidates as build_stream
+                candidates = {label: fn for label,fn in candidates.items()
+                              if label in ('peer_original','gqa_s2_kv2_s2buf')}
+                candidates.update({label: fn for label,fn in build_dn(qn,kn,output,include_nz=True).items()
+                                   if label=='dn_query_lanes_nz'})
+                candidates.update(build_stream(qn,kn,output))
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):
@@ -144,6 +156,7 @@ def main():
                     isolated_sum_us=(partial_ms+merge_ms)*1000)
             row = dict(q_len=qn, kv_len=kn, metadata='cached', tl_output='float32', ac_output='bfloat16',
                 timings=timings, components=components, accuracy=records,
+                work_plans={label:fn.work_plan for label,fn in candidates.items() if hasattr(fn,'work_plan')},
                 ac_over_candidate={label: timings['ascendc']['msprof_us']/t['msprof_us']
                                    for label, t in timings.items() if label!='ascendc'})
             results.append(row)
