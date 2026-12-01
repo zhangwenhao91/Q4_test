@@ -6,18 +6,18 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-KINDS = ('no_flags', 'stages3', 'no_qresident')
+KINDS = ('no_flags', 'stages3', 'no_qresident', 'no_flags_no_qresident')
 
 
 def source(kind):
     if kind not in KINDS:
         raise ValueError(kind)
     text = (HERE/'optimized_core.py').read_text(encoding='utf-8')
-    if kind == 'no_flags':
+    if kind in ('no_flags', 'no_flags_no_qresident'):
         if text.count(', unit_flag_ctrl=3)') != 4:
             raise RuntimeError('Unexpected GEMM/Fixpipe sites')
         text = text.replace(', unit_flag_ctrl=3)', ')')
-    elif kind == 'stages3':
+    if kind == 'stages3':
         if text.count('num_stages: int = 2') != 1:
             raise RuntimeError('Unexpected pipeline setting')
         text = text.replace('num_stages: int = 2','num_stages: int = 3')
@@ -25,7 +25,7 @@ def source(kind):
             if text.count(name+': 2,') != 2:
                 raise RuntimeError('Unexpected buffer versions: '+name)
             text = text.replace(name+': 2,',name+': 3,')
-    else:
+    if kind in ('no_qresident', 'no_flags_no_qresident'):
         signature = 'def qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):'
         call = 'qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)'
         if text.count(signature) != 1 or text.count(call) != 2:
@@ -61,15 +61,15 @@ def load(kind, output_dir):
     return module, output
 
 
-def build_candidates(q_len, kv_len, output_dir):
+def build_candidates(q_len, kv_len, output_dir, kinds=None):
     functions = {}
-    for kind in KINDS:
+    for kind in (KINDS if kinds is None else kinds):
         module, output = load(kind,output_dir)
         functions['ablate_'+kind] = module.build_candidates(q_len,kv_len,output)['dn_unified']
     return functions
 
 
-def preflight(output_dir):
-    for kind in KINDS:
+def preflight(output_dir, kinds=None):
+    for kind in (KINDS if kinds is None else kinds):
         module, output = load(kind,output_dir)
         module.preflight(output/'preflight')
