@@ -113,3 +113,14 @@ bash operators/mha/pr3896/run.sh tails-all per_call
 bash operators/mha/peer_method/run.sh all cached
 bash operators/mha/peer_method/run.sh all per_call
 ```
+
+
+## CANN更新后的AC封装隔离
+
+2026-12-01 smoke日志显示当前cann_ops_transformer Python/C++封装来自CANN 20261125安装，而原生q4fa库仍固定ba516241，首次调用出现“returnSoftmaxLse enabled but nullptr”。仅凭该日志不能确定完整根因，但必须先消除封装与原生库版本混用。
+
+env_recovered.sh现自动准备并优先加载同提交ba516241的本地FA封装，独立JIT目录为third_party/torch-extensions-ba516241-gcc13。系统CANN和Python包不修改，不重编译q4fa内核，不开启LSE或改变计时边界。首次运行会编译匹配版本的FA C++调用扩展，这属于准备开销，不纳入计时。
+
+原始封装、公共头文件和许可证在operators/mha/ac_bridge/upstream，source.json保存固定提交和SHA256。为隔离系统入口点，准备器将包初始化改为仅显式导入FA/metadata，跳过graph converter及其他算子自动发现；数值计算Python/C++封装保持原字节。新运行metadata或device日志记录实际Python封装路径。
+
+更新后重新运行bash run_matrix.sh smoke。若仍失败，提供完整runner.log，不能将版本对齐视为已经通过NPU验证。

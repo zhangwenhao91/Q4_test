@@ -41,6 +41,7 @@ def main():
     import torch
     import torch_npu
     import tilelang
+    import cann_ops_transformer
     from mha_bf16 import make_case
     torch.manual_seed(a.seed)
     torch.npu.set_device(0)
@@ -52,6 +53,7 @@ def main():
                 seed=a.seed, device=str(props), device_name=torch.npu.get_device_name(0),
                 torch_version=torch.__version__, torch_npu_version=torch_npu.__version__,
                 tilelang_version=tilelang.__version__,
+                ac_python_bridge=cann_ops_transformer.__file__,
                 timing=dict(warmup=a.warmup, iters=a.iters, rounds=a.rounds))
     (a.output/'metadata.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
     records = []

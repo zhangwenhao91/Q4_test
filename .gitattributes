@@ -4,3 +4,6 @@
 *.md text eol=lf
 operators/**/upstream/* -text
 operators/spec_v1/upstream_mha/* -text
+
+operators/mha/ac_bridge/upstream/** -text
+operators/mha/ac_bridge/upstream/source.json text eol=lf

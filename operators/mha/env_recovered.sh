@@ -16,7 +16,11 @@ q4_mha_set_environment() {
   export ASCEND_NPU_ARCH=dav-3510
   export ASCEND_CUSTOM_OPP_PATH="$root/third_party/q4fa-opp/vendors/q4fa_transformer"
   export LD_LIBRARY_PATH="$ASCEND_CUSTOM_OPP_PATH/op_api/lib:${LD_LIBRARY_PATH:-}"
-  export TORCH_EXTENSIONS_DIR="$root/third_party/torch-extensions-gcc13"
+  # Keep Python/C++ bridge ABI aligned with the pinned native q4fa library.
+  # A newer CANN may install an incompatible system cann_ops_transformer.
+  python "$root/operators/mha/ac_bridge/prepare.py" || return 1
+  export PYTHONPATH="$root/third_party/ac-bridge-ba516241:${PYTHONPATH:-}"
+  export TORCH_EXTENSIONS_DIR="$root/third_party/torch-extensions-ba516241-gcc13"
   mkdir -p "$TORCH_EXTENSIONS_DIR" || return 1
   echo "MHA environment ready; physical devices=$ASCEND_RT_VISIBLE_DEVICES, logical target=0"
 }

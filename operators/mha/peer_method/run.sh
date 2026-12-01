@@ -30,8 +30,10 @@ python -m pip freeze > "$OUT/pip-freeze.txt"
 npu-smi info > "$OUT/npu-smi.txt"
 python - <<'PY' | tee "$OUT/device.txt"
 import torch, torch_npu, tilelang
+import cann_ops_transformer
 print('torch',torch.__version__, 'torch_npu',torch_npu.__version__, 'tilelang',tilelang.__version__)
 print(torch.npu.get_device_properties(0))
+print('AC Python bridge:', cann_ops_transformer.__file__)
 PY
 # Preserve the peer defaults: msprof_detail (TL/SDPA), msprof (AC comparison),
 # 30/500 and 2/5 warmup/repeat respectively, one AC comparison round.
