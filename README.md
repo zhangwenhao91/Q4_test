@@ -528,3 +528,16 @@ bash run_optimized.sh minimal-balanced
 minimal_balanced按同一公式在完整Q块可均分时直接输出，否则分配Q×KV任务并按LSE合并。此分支优化不承诺保留一次动态编译覆盖多个长度，按实际长度特化，新增这一能力变化也应计入最小改动取舍。原PR直接对照继续对4097使用动态符号。各生成目录保存core.py、changes.patch和C++；AST格式化会使文本diff行数膨胀，不将其直接作为算法改动规模。
 
 本机验证所有8规格及尾块在2/28/32核下的生成AST、宏参数数量，并逐项确认Softmax AST仍与PR原版完全一致；无本地NPU测量。本轮目的是判断保留PR计算布局、只加任务均衡是否已经足够，尚未完成NPU达标验证。
+### 保留PR布局＋均衡首轮结果与反向删减
+
+82f2c00的8规格、72条正式精度记录全部通过，结果存captures/20261201_pr3896_minimal_balanced。本轮minimal_balanced的AC/TL依次为1.6528、1.3772、1.1758、0.9770、1.1189、0.9818、0.9555、0.9555（规格顺序同上表）。7168、8192×16384及两个长序列未达标。说明任务均衡可弥补4096/4097的大部分差距，但本候选还不足以替代完整优化版；不是对“任何保留PR布局的方法都不可能达标”的证明。
+
+下一轮改为从已达标完整版本反向删除一个优化组：ablate_no_flags移除GEMM/Fixpipe的unit_flag_ctrl；ablate_stages3恢复PR三级流水及K/V/S三份缓冲；ablate_no_qresident将Q的L1到L0B搬运放回每次KV迭代。三组分别测量，不将不同候选在不同规格的最好值拼接，也不由单组删除推断多个组可以同时删除。当前optimized_core.py始终未修改。
+
+```bash
+cd /home/z30086261/Q4_test
+git pull --ff-only
+bash run_optimized.sh minimal-ablate
+```
+
+同轮比较原PR、完整优化版、三个删减候选和AC；各删减候选先执行与完整版本相同的CPU参考预检查，再测全部8规格的精度和性能。源码和C++保存在各ablate_*目录。预检查沿用unified-preflight前缀，各候选有独立目录；请回传main-kernel和完整异常。当前只通过本地生成AST及宏调用数量检查，未有删减版NPU结果。目标是在达标候选中继续删减及复测，而非声称已经找到全局最小补丁。

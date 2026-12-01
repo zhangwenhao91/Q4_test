@@ -29,8 +29,9 @@ def main():
     p.add_argument('--pr3896', action='store_true')
     p.add_argument('--minimal', action='store_true')
     p.add_argument('--minimal-balanced', action='store_true')
+    p.add_argument('--minimal-ablate', action='store_true')
     a = p.parse_args()
-    if a.minimal or a.minimal_balanced:
+    if a.minimal or a.minimal_balanced or a.minimal_ablate:
         a.pr3896 = True
     if a.pr3896:
         a.unified = a.main_scan = a.pipeline_scan = True
@@ -78,6 +79,9 @@ def main():
             if a.minimal_balanced:
                 from pr3896.minimal import preflight as minimal_preflight
                 minimal_preflight(a.output/'balanced-preflight',scheduled=True)
+            if a.minimal_ablate:
+                from pr3896.ablate import preflight as ablate_preflight
+                ablate_preflight(a.output/'ablate-preflight')
         if a.dn_scan:
             from dn_candidate import preflight
             preflight(a.output/'dn-preflight',include_nz=a.dn_nz_scan)
@@ -117,6 +121,9 @@ def main():
                     if a.minimal_balanced:
                         from pr3896.minimal import build_scheduled
                         candidates.update(build_scheduled(qn,kn,output))
+                    if a.minimal_ablate:
+                        from pr3896.ablate import build_candidates as build_ablate
+                        candidates.update(build_ablate(qn,kn,output))
                 else:
                     from unified import build_candidates as build_unified
                     candidates.update(build_unified(qn,kn,output))
