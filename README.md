@@ -164,3 +164,28 @@ git push
 ```
 
 贴回EXPORTED/CODEGEN输出，并告知已推送；若失败提供完整异常。CODEGEN仅为源码字符串出现次数，不能视为动态指令数量，也不能据此确定性能关键路径。本地无NPU，本次只检查脚本及导出校验逻辑。
+
+
+## 固定AscendC源码对照
+
+已读取ba5162411c919e15fbabb28298e8b420c11ad905的host、Cube、Vector及VF源码。以下结论来自该固定版本，不是当前master的推测。
+
+1. 按D=128、Q=KV=4096、无mask的host规则，AdjustSinnerAndSouter保持sOuter=64/sInner=128，CV比2时Cube M=128，对应config2；UpdateTilingKeyTemplateId选择DN模板。这是源码分支推导，尚未用本轮运行日志的tilingKey验证实际命中。
+2. DN首个GEMM使用K作为左矩阵、Q作为右矩阵的转置，形成[KV,Q]方向的得分，Fixpipe的dualDstCtl=2按query列划分给两个Vector核。我们的TL使用[Q,KV]方向，向量lane沿KV，逐query横向归约。两者数学等价，但VF数据布局和归约方向不同。
+3. DN Softmax从input+i*m加载不同KV位置的一组query，逐lane跨KV累计最大值与指数和；TL使用每行vcmax/vcadd。AC的优势线索是整条Cube输出布局、Vector统计和NZ概率搬运的配合，不能只把某个指令替换进去。
+4. DN调度PRELOAD_N=2，以4个RunInfo槽交错当前任务MM1/Vec1与两任务之前MM2/Vec2；跨核flag和锁按缓冲槽配对。它不是把两块KV顺序塞进一次统计更新，不能用我们失败的group2试验否定这种流水。
+5. DN Cube为L1 P配置3槽、Q配置2槽、KV配置4槽、L0C配置4槽，L0A/B使用双缓冲管理；Vector通信结果缓冲在D<=128时为4槽、概率输出2槽、max/sum/exp统计3槽。它与TL固定两套QK/PV缓冲不同，不能机械地把所有版本数改成同一数字。
+6. Vec2首块直接复制PV结果，末块用FlashUpdateLastNew融合在线更新和最终除法，再按输出类型写出；中间块保留FP32状态。此前第一块特判在旧TL上曾退化，不因AC采用就认定TL照搬能获益。
+
+最值得迁移的是DN得分布局和配套Softmax、PV数据路径，然后才是按任务错开的流水。这个改变需要核对当前TL的Fixpipe/dual_copy对列拆分的支持，不能把末端transpose或PyTorch转换混进计时。仍保留TL FP32输出和cached对照，不通过改成BF16输出来宣称达到当前目标。
+
+源码路径均以固定提交为根：
+
+- attention/flash_attn/op_host/fa_adjust_sinner_souter.h（51行起）：分块规则。
+- attention/flash_attn/op_host/arch35/flash_attn_tiling.cpp（149行起、224行起）：config及DN路由。
+- attention/flash_attn/op_kernel/arch35/flash_attn_block_cube_dn.h（289行起）：KQ方向GEMM和Fixpipe列拆分。
+- attention/common/op_kernel/arch35/vf/vf_mul_sel_softmaxflashv2_cast_nz_dn.h（413行起）：DN在线Softmax VF。
+- attention/flash_attn/op_kernel/flash_attn_kernel_dn.h（54行、433行起）：PRELOAD_N及任务交错。
+- attention/flash_attn/op_kernel/arch35/flash_attn_block_vec_dn.h（532行起）：首/中/末块输出更新。
+
+源码阅读没有产生新的NPU性能结果，也不能仅凭聚合计数证明全部8微秒差距来自布局。
