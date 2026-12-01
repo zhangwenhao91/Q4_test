@@ -571,3 +571,12 @@ git pull --ff-only
 ```
 
 回传24条main-kernel记录。根据同一候选在全部规格及每轮的配对AC/TL判断，不按规格或轮次择优；若单轮跌破1则不能称为稳定全规格达标。当前完整优化版保持不动。尚未锁定新的精简交付版本，未证明全局最少修改。
+### 合并kernel改为直接DSL
+
+按用户要求，当前PR派生optimized_core.py移除generated_merge_source及merge_tree，新增直接定义的merge_program(q_len, work, rows=64)。build_candidates直接tilelang.compile(merge_program(...))；合并kernel不再拼接Python字符串，不再由AST重写输入索引。固定两路合并与当前每个Q块最多两个所属核的分区规则一致，不再暴露历史通用splits=4生成模板。LSE权重、两段128维输出、尾块T.copy、存储布局及64行配置均不变。
+
+本机对10组Q/KV规格、2/28/32核、16/32/64行共90种配置，将新DSL进行编译前常量特化并规范化变量别名，与旧merge_tree生成的AST逐项比较，合并索引、Buffer形状、搬运和SIMD算术均一致。Attention核心flash_attention_fwd、partial_tree及plan的AST保持不变。此检查不能替代NPU DSL编译和运行。
+
+部分Attention仍通过AST构造，未宣称本文件完全取消源码生成；本次范围只针对用户指出的合并kernel。旧peer_method下历史实验生成器不改。minimal.py中的历史均衡实验引用同步切换至直接DSL，避免遗留导入失效；删减实验仍按用户要求停止，不需运行。
+
+上一版已验证源码可从提交2b0db52中的optimized_core.py取得；旧三进程报告不自动视作直接DSL新版验证结果。当前构建的work_plan新增merge_impl=direct_dsl以区分。NPU重新验证命令：git pull --ff-only，然后bash run_optimized.sh pr3896。会先检查CPU参考预验证，覆盖跨核和尾块，再测全部8规格精度及完整两kernel性能；请回传unified-preflight/main-kernel及异常。

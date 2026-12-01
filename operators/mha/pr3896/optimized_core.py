@@ -280,32 +280,6 @@ def candidate_tree(direct_nz=True):
         raise RuntimeError('Missing embedded attention definitions')
     return ast.Module(body=nodes, type_ignores=[])
 
-def generated_merge_source(q_len, splits, rows=16):
-    """Emit an explicit SSA reduction; no SIMD values escape a loop frame."""
-    if q_len <= 0 or splits not in (2, 4) or rows not in (16, 32, 64):
-        raise ValueError('Invalid merge configuration')
-    q_pad = (q_len + 127) // 128 * 128
-    lines = ['def merge_program():', '    @T.prim_func', '    def merge(', f"        Parts: T.Buffer(({splits * q_pad}, 128), 'float32'),", f"        LSE: T.Buffer(({splits * q_pad},), 'float32'),", f"        O: T.Buffer(({q_len}, 128), 'float32'),", '    ):', f'        with T.Kernel({(q_len + rows - 1) // rows}) as bx:', f"            part_ub = T.alloc_shared(({splits}, {rows}, 128), 'float32')", f"            lse_ub = T.alloc_shared(({splits}, {rows}), 'float32')", f"            out_ub = T.alloc_shared(({rows}, 128), 'float32')"]
-    for i in range(splits):
-        lines += [f'            T.copy(Parts[{i * q_pad}+bx*{rows}:{i * q_pad}+(bx+1)*{rows}, 0:128], part_ub[{i}, 0:{rows}, 0:128])', f'            T.copy(LSE[{i * q_pad}+bx*{rows}:{i * q_pad}+(bx+1)*{rows}], lse_ub[{i}, 0:{rows}])']
-    lines += ['            with T.SimdVF():', "                mask = S.pset(32, 'PAT_ALL')", f'                for r in range({rows}):']
-    body = ["lse0 = S.vld(lse_ub[0, r], 'BRC_B32')"]
-    for i in range(1, splits):
-        body += [f"lse{i} = S.vld(lse_ub[{i}, r], 'BRC_B32')"]
-    body += ['max0 = lse0']
-    for i in range(1, splits):
-        body += [f'max{i} = S.vmax(max{i - 1}, lse{i}, mask)']
-    for i in range(splits):
-        body += [f'w{i} = S.vexpdif(lse{i}, max{splits - 1}, mask)']
-        body += [f"p{i}_lo = S.vmul(S.vld(part_ub[{i}, r, 0], 'NORM'), w{i}, mask)", f"p{i}_hi = S.vmul(S.vld(part_ub[{i}, r, 64], 'NORM'), w{i}, mask)"]
-    body += ['den0 = w0', 'lo0 = p0_lo', 'hi0 = p0_hi']
-    for i in range(1, splits):
-        body += [f'den{i} = S.vadd(den{i - 1}, w{i}, mask)', f'lo{i} = S.vadd(lo{i - 1}, p{i}_lo, mask)', f'hi{i} = S.vadd(hi{i - 1}, p{i}_hi, mask)']
-    body += [f"S.vsts(out_ub[r, 0], S.vdiv(lo{splits - 1}, den{splits - 1}, mask), mask, 'NORM_B32')", f"S.vsts(out_ub[r, 64], S.vdiv(hi{splits - 1}, den{splits - 1}, mask), mask, 'NORM_B32')"]
-    lines += ['                    ' + line for line in body]
-    lines += [f'            T.copy(out_ub, O[bx*{rows}:(bx+1)*{rows}, 0:128])', '    return merge', '']
-    return '\n'.join(lines)
-
 def plan(q_len, kv_len, available_cores):
     if kv_len % 128 or min(q_len, kv_len, available_cores) <= 0:
         raise ValueError('Initial stream partition requires positive aligned lengths and cores')
@@ -351,34 +325,55 @@ def partial_tree(q_len, kv_len, work):
     kernel.body[index:index + 1] = ast.parse(f'\ntask_begin = (bx*{total})//{cores}\ntask_end = ((bx+1)*{total})//{cores}\nfirst_q = task_begin//{nk}\n').body + [shell]
     return ast.fix_missing_locations(tree)
 
-def merge_tree(q_len, work, rows):
+def merge_program(q_len, work, rows=64):
+    """Direct DSL: merge the two owners of each query tile using LSE weights."""
+    if q_len <= 0 or rows not in (16, 32, 64):
+        raise ValueError('Invalid merge configuration')
     cores, slots, total, nk = [work[k] for k in ('cores', 'slots', 'total_tasks', 'kv_blocks')]
-    tree = ast.parse(generated_merge_source(q_len, 2, rows))
-    merge = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'merge'))
-    for arg in merge.args.args:
-        if arg.arg in ('Parts', 'LSE'):
-            shape = f'({cores * slots * 128},128)' if arg.arg == 'Parts' else f'({cores * slots * 128},)'
-            arg.annotation.args[0] = ast.parse(shape, mode='eval').body
-    kernel = next((n for n in merge.body if isinstance(n, ast.With)))
-    copied = {'Parts': 0, 'LSE': 0}
-    for node in kernel.body:
-        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
-            continue
-        call = node.value
-        if not (isinstance(call.func, ast.Attribute) and call.func.attr == 'copy' and isinstance(call.args[0], ast.Subscript)):
-            continue
-        name = call.args[0].value.id
-        if name not in copied:
-            continue
-        which = copied[name]
-        text = f'{name}[base{which}:base{which}+{rows},0:128]' if name == 'Parts' else f'LSE[base{which}:base{which}+{rows}]'
-        call.args[0] = ast.parse(text, mode='eval').body
-        copied[name] += 1
-    if copied != {'Parts': 2, 'LSE': 2}:
-        raise RuntimeError('Unexpected merge load sites')
-    indexing = ast.parse(f'\nquery_tile = (bx*{rows})//128\nwithin_tile = (bx*{rows})%128\ncore0 = (((query_tile*{nk}+1)*{cores})-1)//{total}\ncore1 = ((((query_tile+1)*{nk})*{cores})-1)//{total}\nslot0 = query_tile-(((core0*{total})//{cores})//{nk})\nslot1 = query_tile-(((core1*{total})//{cores})//{nk})\nbase0 = (core0*{slots}+slot0)*128+within_tile\nbase1 = (core1*{slots}+slot1)*128+within_tile\n').body
-    kernel.body[0:0] = indexing
-    return ast.fix_missing_locations(tree)
+    storage_rows = cores * slots * 128
+    num_blocks = (q_len + rows - 1) // rows
+
+    @T.prim_func
+    def merge(
+        Parts: T.Buffer((storage_rows, 128), 'float32'),
+        LSE: T.Buffer((storage_rows,), 'float32'),
+        O: T.Buffer((q_len, 128), 'float32'),
+    ):
+        with T.Kernel(num_blocks) as bx:
+            query_tile = (bx * rows) // 128
+            within_tile = (bx * rows) % 128
+            core0 = (((query_tile * nk + 1) * cores) - 1) // total
+            core1 = ((((query_tile + 1) * nk) * cores) - 1) // total
+            slot0 = query_tile - (((core0 * total) // cores) // nk)
+            slot1 = query_tile - (((core1 * total) // cores) // nk)
+            base0 = (core0 * slots + slot0) * 128 + within_tile
+            base1 = (core1 * slots + slot1) * 128 + within_tile
+            part_ub = T.alloc_shared((2, rows, 128), 'float32')
+            lse_ub = T.alloc_shared((2, rows), 'float32')
+            out_ub = T.alloc_shared((rows, 128), 'float32')
+            T.copy(Parts[base0:base0 + rows, 0:128], part_ub[0, 0:rows, 0:128])
+            T.copy(LSE[base0:base0 + rows], lse_ub[0, 0:rows])
+            T.copy(Parts[base1:base1 + rows, 0:128], part_ub[1, 0:rows, 0:128])
+            T.copy(LSE[base1:base1 + rows], lse_ub[1, 0:rows])
+            with T.SimdVF():
+                mask = S.pset(32, 'PAT_ALL')
+                for r in range(rows):
+                    lse0 = S.vld(lse_ub[0, r], 'BRC_B32')
+                    lse1 = S.vld(lse_ub[1, r], 'BRC_B32')
+                    maximum = S.vmax(lse0, lse1, mask)
+                    w0 = S.vexpdif(lse0, maximum, mask)
+                    p0_lo = S.vmul(S.vld(part_ub[0, r, 0], 'NORM'), w0, mask)
+                    p0_hi = S.vmul(S.vld(part_ub[0, r, 64], 'NORM'), w0, mask)
+                    w1 = S.vexpdif(lse1, maximum, mask)
+                    p1_lo = S.vmul(S.vld(part_ub[1, r, 0], 'NORM'), w1, mask)
+                    p1_hi = S.vmul(S.vld(part_ub[1, r, 64], 'NORM'), w1, mask)
+                    denominator = S.vadd(w0, w1, mask)
+                    lo = S.vadd(p0_lo, p1_lo, mask)
+                    hi = S.vadd(p0_hi, p1_hi, mask)
+                    S.vsts(out_ub[r, 0], S.vdiv(lo, denominator, mask), mask, 'NORM_B32')
+                    S.vsts(out_ub[r, 64], S.vdiv(hi, denominator, mask), mask, 'NORM_B32')
+            T.copy(out_ub, O[bx * rows:(bx + 1) * rows, 0:128])
+    return merge
 
 def build_candidates(q_len, kv_len, output_dir, force_cores=None):
     import torch
@@ -388,11 +383,9 @@ def build_candidates(q_len, kv_len, output_dir, force_cores=None):
         raise ValueError('Invalid forced core count')
     work = plan(q_len, kv_len, force_cores or actual)
     direct = work['q_tiles'] % work['cores'] == 0 and q_len % 128 == 0
-    work.update(available_aic=actual, forced_preflight_cores=force_cores, policy='dn_nz_unified', mode='direct' if direct else 'stream', merge_rows=64, softmax_impl='four_chain_register_array_unroll')
+    work.update(available_aic=actual, forced_preflight_cores=force_cores, policy='dn_nz_unified', mode='direct' if direct else 'stream', merge_rows=64, softmax_impl='four_chain_register_array_unroll', merge_impl='direct_dsl')
     tree = candidate_tree(True) if direct else partial_tree(q_len, kv_len, work)
     text = PREAMBLE + '\n' + ast.unparse(tree) + '\n'
-    if not direct:
-        text += ast.unparse(merge_tree(q_len, work, 64)) + '\n'
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / 'dn_unified.py'
@@ -410,7 +403,7 @@ def build_candidates(q_len, kv_len, output_dir, force_cores=None):
         def run(q, k, v):
             return kernel(q, k, v)
     else:
-        merge = tilelang.compile(module.merge_program(), out_idx=-1, pass_configs=flags)
+        merge = tilelang.compile(merge_program(q_len, work, 64), out_idx=-1, pass_configs=flags)
         (output_dir / 'dn_unified_merge.cpp').write_text(merge.get_kernel_source(), encoding='utf-8')
 
         def run(q, k, v):

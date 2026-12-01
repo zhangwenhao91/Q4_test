@@ -145,7 +145,7 @@ def build_scheduled(q_len, kv_len, output_dir, force_cores=None):
     """PR layout/softmax + the 17-line patch + generic task balancing."""
     import torch
     import tilelang
-    from .optimized_core import plan, merge_tree, PREAMBLE
+    from .optimized_core import plan, merge_program, PREAMBLE
     actual = int(torch.npu.get_device_properties(0).cube_core_num)
     if force_cores is not None and not 0<force_cores<=actual:
         raise ValueError('Invalid forced core count')
@@ -161,8 +161,6 @@ def build_scheduled(q_len, kv_len, output_dir, force_cores=None):
     if not direct:
         tree = scheduled_tree(q_len,kv_len,work,tree)
     text = PREAMBLE+'\n'+ast.unparse(tree)+'\n'
-    if not direct:
-        text += ast.unparse(merge_tree(q_len,work,64))+'\n'
     output = Path(output_dir)/'minimal_balanced'
     output.mkdir(parents=True,exist_ok=True)
     path = output/'core.py'
@@ -184,7 +182,7 @@ def build_scheduled(q_len, kv_len, output_dir, force_cores=None):
         def run(q,k,v):
             return partial(q,k,v)
     else:
-        merge = tilelang.compile(module.merge_program(),out_idx=-1,pass_configs=flags)
+        merge = tilelang.compile(merge_program(q_len,work,64),out_idx=-1,pass_configs=flags)
         (output/'merge.cpp').write_text(merge.get_kernel_source(),encoding='utf-8')
         def run(q,k,v):
             parts,lse = partial(q,k,v)
