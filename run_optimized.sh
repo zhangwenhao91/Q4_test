@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 : "${ASCEND_HOME_PATH:?Source CANN first}"
 source operators/mha/env_recovered.sh
 MODE="${1:-smoke}"
-case "$MODE" in smoke) EXTRA=();; merge-scan) EXTRA=(--merge-scan);; main-scan) EXTRA=(--main-scan);; pipeline-scan) EXTRA=(--main-scan --pipeline-scan);; dn-scan) EXTRA=(--main-scan --pipeline-scan --dn-scan);; group-scan) EXTRA=(--main-scan --pipeline-scan --group-scan);; profile-pipes) EXTRA=(--main-scan --pipeline-scan --profile-pipes);; main-all) EXTRA=(--main-scan --all);; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|merge-scan|main-scan|pipeline-scan|dn-scan|group-scan|profile-pipes|main-all|all]'; exit 2;; esac
+case "$MODE" in smoke) EXTRA=();; merge-scan) EXTRA=(--merge-scan);; main-scan) EXTRA=(--main-scan);; pipeline-scan) EXTRA=(--main-scan --pipeline-scan);; dn-scan) EXTRA=(--main-scan --pipeline-scan --dn-scan);; dn-nz-scan) EXTRA=(--main-scan --pipeline-scan --dn-scan --dn-nz-scan);; group-scan) EXTRA=(--main-scan --pipeline-scan --group-scan);; profile-pipes) EXTRA=(--main-scan --pipeline-scan --profile-pipes);; main-all) EXTRA=(--main-scan --all);; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|merge-scan|main-scan|pipeline-scan|dn-scan|dn-nz-scan|group-scan|profile-pipes|main-all|all]'; exit 2;; esac
 OUT="$(pwd)/results/mha-split-kv/$(date +%Y%m%d-%H%M%S)-$MODE-$$"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/runner.log") 2>&1

@@ -1,0 +1,71 @@
+{
+  "source": "User pasted dn-scan log",
+  "code_revision": "cbf79d5",
+  "q_len": 4096,
+  "kv_len": 4096,
+  "metadata": "cached",
+  "run_directory": "results/mha-split-kv/20261201-115426-dn-scan-2617635",
+  "preflight": [
+    {
+      "seed": 42,
+      "relative_l2": 0.0013656621411871545,
+      "max_abs": 0.0006637275218963623
+    },
+    {
+      "seed": 43,
+      "relative_l2": 0.0014220461826771097,
+      "max_abs": 0.0006667282432317734
+    },
+    {
+      "seed": 44,
+      "relative_l2": 0.0014062054467956309,
+      "max_abs": 0.0007935315370559692
+    }
+  ],
+  "accuracy_checks": 9,
+  "accuracy_passed": 9,
+  "max_abs": 0.00046136975288391113,
+  "timings": {
+    "peer_original": {
+      "msprof_us": 54.2248,
+      "samples": [
+        53.9656,
+        54.3828,
+        54.2248
+      ],
+      "event_us": 53.1621515750885,
+      "wall_us": 55.97539711743593
+    },
+    "gqa_s2_kv2_s2buf": {
+      "msprof_us": 51.096,
+      "samples": [
+        51.096,
+        51.5028,
+        50.865
+      ],
+      "event_us": 49.53485131263733,
+      "wall_us": 51.411043386906385
+    },
+    "dn_query_lanes": {
+      "msprof_us": 64.437,
+      "samples": [
+        64.6902,
+        63.7662,
+        64.437
+      ],
+      "event_us": 61.64565086364746,
+      "wall_us": 65.1021022349596
+    },
+    "ascendc": {
+      "msprof_us": 42.4418,
+      "samples": [
+        42.3692,
+        43.2646,
+        42.4418
+      ],
+      "event_us": 41.44414961338043,
+      "wall_us": 43.27334463596344
+    }
+  },
+  "decision": "DN prototype correct for tested shapes but slower; not adopted. Need isolate probability format conversion before attributing regression."
+}

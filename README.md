@@ -210,3 +210,19 @@ bash run_optimized.sh dn-scan
 贴回[dn-preflight]、[main-kernel]行；失败提供完整异常。结果目录包含生成的dn_query_lanes.py及编译成功时的.cpp，便于检查实际Fixpipe方向及ND/NZ转换。当前仅支持静态128对齐Q/KV、D128及正缩放；未声称动态规格或全部用例覆盖。
 
 本地核对了固定TL API的N-split与transpose_A支持，验证了生成AST、常驻Q缓冲位置及非方阵数学等价性。由于没有NPU，设备DSL编译、精度和性能尚待执行；不能因参考AC就认为已经有收益或已经超过AC。
+
+
+### DN直接NZ概率对照
+
+首版DN结果存captures/20261201_dn_scan：3项非方阵CPU参考检查、9项正式精度记录通过，但DN64.437微秒慢于当前最佳51.096及AC42.442微秒，不采用。其概率UB为普通ND，尚未迁移AC的直接NZ生产；性能退化原因未由时间线证实。
+
+下一轮保留该ND版本作为消融对照，另加dn_query_lanes_nz：vcvt后用uint32到uint16的vpack去掉间隔位，将64个query概率压紧，再用32字节块vsstb直接写compact NZ。NZ行距为BC+1，N方向dual-copy只复制BC个有效行，保留padding避免块间冲突。没有改变Softmax数学公式、精度、输出类型或metadata模式。
+
+```bash
+git pull --ff-only
+bash run_optimized.sh dn-nz-scan
+```
+
+两条DN均先执行非方阵CPU参考检查，再与peer原版、当前最佳和cached AC同轮测量。请贴回[dn-preflight]、[dn-codegen]及[main-kernel]。源码计数用于查找转换线索，不是运行时指令数；是否确实消除独立ND/NZ阶段需结合生成C++确认。
+
+当前仅通过本地NZ索引覆盖、生成AST及打包位模型检查，vpack/vsstb实际设备布局与性能待NPU验证。若直接NZ精度失败则立即停止，不绕过精度门槛。

@@ -33,7 +33,7 @@ def pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub):
 '''
 
 
-def softmax_source():
+def softmax_source(direct_nz=False):
     lines = [
         '@T.macro',
         'def softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):',
@@ -41,6 +41,11 @@ def softmax_source():
         '        mask = S.pset(32, "PAT_ALL")',
         '        previous_max = S.vld(m_ub[0], "NORM")',
     ]
+    if direct_nz:
+        lines += [
+            '        packed_mask = S.pset(16, "PAT_VL64")',
+            '        probability_ptr = S.make_ubuf_ptr(T.access_ptr(P_nz_ub[0, 0], "w", BC+1, ROWS), "bfloat16")',
+        ]
     # alloc_var is essential: ordinary immutable registers cannot cross a loop.
     for i in range(4):
         lines += [f'        maximum{i} = S.alloc_var(accum_dtype)',
@@ -67,9 +72,15 @@ def softmax_source():
             f'            value{i} = S.vmuls(S.vld(S_ub[j+{i}, 0], "NORM"), T.float32(scale), mask)',
             f'            probability{i} = S.vexpdif(value{i}, next_max, mask)',
             f'            sum{i} = S.vadd(sum{i}, probability{i}, mask)',
-            f'            cast{i} = S.vcvt(probability{i}, "bfloat16", mask)',
-            f'            S.vsts(P_nz_ub[j+{i}, 0], cast{i}, mask, "PK_B32")',
+            f'            cast{i} = S.vcvt(probability{i}, "bfloat16", mask, part=0)',
         ]
+        if direct_nz:
+            lines += [
+                f'            packed_bits{i} = S.vpack(T.reinterpret(cast{i}, "uint32x64"), part=0)',
+                f'            probability_ptr = S.vsstb(T.reinterpret(packed_bits{i}, "bfloat16x128"), probability_ptr, T.int32(((BC+1)<<16)|1), packed_mask, update=True)',
+            ]
+        else:
+            lines.append(f'            S.vsts(P_nz_ub[j+{i}, 0], cast{i}, mask, "PK_B32")')
     lines += [
         '        sum01 = S.vadd(sum0, sum1, mask)',
         '        sum23 = S.vadd(sum2, sum3, mask)',
@@ -82,11 +93,11 @@ def softmax_source():
     return '\n'.join(lines)
 
 
-def candidate_tree():
+def candidate_tree(direct_nz=False):
     tree = source_tree('gqa_s2_kv2_s2buf')
     forward = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
     replacements = {name: ast.parse(text).body[0] for name, text in
-                    [('qk',QK),('softmax',softmax_source()),('pack_p',PACK),('pv',PV)]}
+                    [('qk',QK),('softmax',softmax_source(direct_nz)),('pack_p',PACK),('pv',PV)]}
     for i in range(len(forward.body)-1,-1,-1):
         node = forward.body[i]
         if isinstance(node,ast.FunctionDef) and node.name in replacements:
@@ -96,6 +107,8 @@ def candidate_tree():
     shapes = dict(qk_a_l0='(BC, D)', qk_b_l0='(BR, D)', qk_acc_l0c='(BC, BR)',
                   P_shared='(BC, BR)', pv_a_l0='(BC, BR)', pv_b_l0='(BC, D)',
                   V_shared='(BC, D)', S_ub='(BC, ROWS)', P_nz_ub='(BC, ROWS)')
+    if direct_nz:
+        shapes['P_nz_ub'] = '(BC+1, ROWS)'
     for node in ast.walk(forward):
         if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
             name = node.targets[0].id
@@ -116,9 +129,10 @@ def candidate_tree():
     # A plain ND probability buffer is required for the initial compiler conversion path.
     for main in [n for n in ast.walk(forward) if isinstance(n,ast.FunctionDef) and n.name in ('main','main_with_lse')]:
         kernel = next(n for n in main.body if isinstance(n,ast.With))
-        kernel.body = [n for n in kernel.body if not (isinstance(n,ast.Expr)
-            and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute)
-            and n.value.func.attr=='annotate_layout')]
+        if not direct_nz:
+            kernel.body = [n for n in kernel.body if not (isinstance(n,ast.Expr)
+                and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute)
+                and n.value.func.attr=='annotate_layout')]
     forward.body.insert(0,ast.parse('assert not manual_schedule').body[0])
     scale_index = next(i for i,n in enumerate(forward.body) if isinstance(n,ast.Assign)
                        and isinstance(n.targets[0],ast.Name) and n.targets[0].id=='scale')
@@ -126,48 +140,56 @@ def candidate_tree():
     return ast.fix_missing_locations(tree)
 
 
-def build_candidates(q_len, kv_len, output_dir):
+def build_candidates(q_len, kv_len, output_dir, include_nz=False):
     import tilelang
     if q_len % 128 or kv_len % 128:
         raise ValueError('Initial DN prototype requires static 128-aligned lengths')
-    text = PREAMBLE+'\n'+ast.unparse(candidate_tree())+'\n'
-    path = Path(output_dir)/'dn_query_lanes.py'
-    path.write_text(text,encoding='utf-8')
-    name = 'q4_dn_'+hashlib.sha256(text.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name,path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    kernel = tilelang.compile(module.flash_attention_fwd(q_len,kv_len,head_dim=128,out_dtype='float32'),
-        out_idx=-1,pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH:True})
-    cpp = kernel.get_kernel_source()
-    if isinstance(cpp,str) and cpp.strip():
-        (Path(output_dir)/'dn_query_lanes.cpp').write_text(cpp,encoding='utf-8')
-    return {'dn_query_lanes':kernel}
+    candidates = {}
+    for direct_nz in ((False,True) if include_nz else (False,)):
+        label = 'dn_query_lanes_nz' if direct_nz else 'dn_query_lanes'
+        text = PREAMBLE+'\n'+ast.unparse(candidate_tree(direct_nz))+'\n'
+        path = Path(output_dir)/(label+'.py')
+        path.write_text(text,encoding='utf-8')
+        name = 'q4_dn_'+hashlib.sha256(text.encode()).hexdigest()[:12]
+        spec = importlib.util.spec_from_file_location(name,path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        kernel = tilelang.compile(module.flash_attention_fwd(q_len,kv_len,head_dim=128,out_dtype='float32'),
+            out_idx=-1,pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH:True})
+        cpp = kernel.get_kernel_source()
+        if isinstance(cpp,str) and cpp.strip():
+            (Path(output_dir)/(label+'.cpp')).write_text(cpp,encoding='utf-8')
+            counts = {term:cpp.lower().count(term) for term in ['nd2nz','vsstb','vpack','transpose']}
+            (Path(output_dir)/(label+'_codegen.json')).write_text(json.dumps(counts,indent=2))
+            print('[dn-codegen]',label,json.dumps(counts),flush=True)
+        candidates[label] = kernel
+    return candidates
 
 
-def preflight(output_dir):
+def preflight(output_dir, include_nz=False):
     """Small nonsquare CPU-reference check to catch orientation/layout mistakes."""
     import torch
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True,exist_ok=True)
-    kernel = build_candidates(128,256,output_dir)['dn_query_lanes']
+    kernels = build_candidates(128,256,output_dir,include_nz=include_nz)
     checks = []
     for seed in (42,43,44):
         torch.manual_seed(seed)
         cpu = [torch.randn(n,128,dtype=torch.bfloat16) for n in (128,256,256)]
         q,k,v = [x.npu() for x in cpu]
         ref = ((cpu[0].float()@cpu[1].float().T)/math.sqrt(128)).softmax(-1)@cpu[2].float()
-        out = kernel(q,k,v)
-        torch.npu.synchronize()
-        actual = out.cpu()
-        delta = actual-ref
-        rel = delta.norm().item()/max(ref.norm().item(),1e-30)
-        maximum = delta.abs().max().item()
-        passed = (actual.shape==ref.shape and actual.dtype==torch.float32
-                  and bool(torch.isfinite(actual).all()) and rel<=.01 and maximum<=.02)
-        checks.append(dict(seed=seed,q_len=128,kv_len=256,relative_l2=rel,max_abs=maximum,passed=passed))
-        (output_dir/'correctness.json').write_text(json.dumps(checks,indent=2))
-        print('[dn-preflight]',json.dumps(checks[-1]),flush=True)
-        if not passed:
-            raise AssertionError('DN orientation/layout preflight failed; no timing')
+        for label,kernel in kernels.items():
+            out = kernel(q,k,v)
+            torch.npu.synchronize()
+            actual = out.cpu()
+            delta = actual-ref
+            rel = delta.norm().item()/max(ref.norm().item(),1e-30)
+            maximum = delta.abs().max().item()
+            passed = (actual.shape==ref.shape and actual.dtype==torch.float32
+                      and bool(torch.isfinite(actual).all()) and rel<=.01 and maximum<=.02)
+            checks.append(dict(label=label,seed=seed,q_len=128,kv_len=256,relative_l2=rel,max_abs=maximum,passed=passed))
+            (output_dir/'correctness.json').write_text(json.dumps(checks,indent=2))
+            print('[dn-preflight]',json.dumps(checks[-1]),flush=True)
+            if not passed:
+                raise AssertionError('DN orientation/layout preflight failed: '+label+'; no timing')
