@@ -434,3 +434,22 @@ y = attention(q, k, v)  # FP32 [4097, 128]
 当前展开版相较串行版耗时下降约1.3%–8.2%；长规格下降约7.3%–8.2%。与历史四路版耗时差异均在约0.71%以内，支持“性能基本恢复”的结论，不宣称新算法收益或显著优于历史四路版。当前版与串行版各为单进程数据，历史版为三个进程中位数，尚非同进程A/B，也未完成当前源码三进程复测。
 
 本轮证明S.alloc_local＋T.unroll循环写法可以在保留四路状态的同时取得接近手写展开的性能，不应再将“使用循环”本身归为退化原因。实际标量化及指令调度仍需生成C++或指令证据，不能仅凭耗时宣称确定的寄存器分配。继续保留统一分区、cached及TL FP32/AC BF16比较条件。当前单文件主版本为mha_unified.py的寄存器数组展开写法，旧串行版只作历史消融记录。
+### 以PR #3896当前head为原版的优化测试
+
+按用户澄清，本次不修改或提交远端PR。2026-12-01核对PR #3896的head为dangyw18/tilelang的mha-dynamic分支，提交49a51226eb4068d5c0bf205cee886d2a7dcf0b05。原先pr3896/upstream固定的86dccfc历史快照和旧测试入口保持不变；当前head原文件另存operators/mha/pr3896/upstream_49a5122，source.json记录来源、固定提交和逐文件SHA256。
+
+新优化文件为[operators/mha/pr3896/optimized_core.py](operators/mha/pr3896/optimized_core.py)，以该PR的core.py中的FwdTiling/flash_attention_fwd为起点迁移两级流水、K/V/S缓冲、DN KQ转置及PV转置、直接NZ概率生成、四路寄存器数组显式展开、统一分区与尾块合并。单文件含完整DSL和构建函数，不读取同事测试文件或GQA实现。optimization.patch为固定PR core.py到该优化文件的可审查差异，不表示已经推送或应直接合入PR。
+
+```bash
+cd /home/z30086261/Q4_test
+git pull --ff-only
+bash run_optimized.sh pr3896
+```
+
+该命令先核验PR原文件校验和，执行优化版CPU参考预检查，再测试全部8个规格。正式对照标签为pr3896_original（直接导入原PR core.py）、pr3896_optimized（PR派生优化版）和ascendc。继续采用当前cached AC、相同输入、msprof 2/5三次中位数及完整链路Event/wall。TL两方显式FP32输出；AC仍BF16。PR core.py的默认输出是BF16，PR MHA example本身显式选择FP32；这里按MHA example和已有测试口径选择FP32，不称为同输出dtype的AC比较。
+
+精度同时检查shape/dtype/finite、已有allclose(atol=rtol=.05)，以及PR test_mha.py的max_abs/max_abs(reference)<.05（记录pr_relative_max）。summary新增tl_source和pr_original_over_optimized。正式AC独立精度验证仍不包含在本命令内。
+
+PR原版4097规格使用动态Q/KV符号编译；优化版仍按实际长度特化，不宣称保留一次动态编译覆盖多个长度的能力。原始PR动态API在只读快照中原样保留，不用新优化文件替换旧core的全部外部契约。本轮只准备了PR派生版本并完成本地源码哈希、生成AST与既有调度/SIMD辅助函数一致性检查，尚无新NPU精度、编译或性能数据；之前peer对照的结果不能冒充本轮PR直接对照结果。
+
+请回传unified-preflight、main-kernel行及完整异常。此前单文件mha_unified.py继续保留，但这轮应执行pr3896入口以确保真正测试PR直接原版和PR派生优化版。

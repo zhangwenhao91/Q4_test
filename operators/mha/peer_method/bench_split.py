@@ -1,5 +1,6 @@
 """Screen split-KV candidates against the unchanged peer/cached baseline."""
 import argparse
+import hashlib
 import inspect
 import json
 import math
@@ -25,7 +26,16 @@ def main():
     p.add_argument('--dn-nz-scan', action='store_true')
     p.add_argument('--stream-scan', action='store_true')
     p.add_argument('--unified', action='store_true')
+    p.add_argument('--pr3896', action='store_true')
     a = p.parse_args()
+    if a.pr3896:
+        a.unified = a.main_scan = a.pipeline_scan = True
+        a.all = True
+        source_dir = HERE.parent/'pr3896'/'upstream_49a5122'
+        manifest = json.loads((source_dir/'source.json').read_text(encoding='utf-8'))
+        for name, digest in manifest['files'].items():
+            if hashlib.sha256((source_dir/name).read_bytes()).hexdigest() != digest:
+                raise RuntimeError('Pinned PR source checksum mismatch: '+name)
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
     import torch_npu
@@ -52,7 +62,11 @@ def main():
     results = []
     with torch.no_grad():
         if a.unified:
-            from unified import preflight as unified_preflight
+            if a.pr3896:
+                sys.path.insert(0, str(HERE.parent))
+                from pr3896.optimized_core import preflight as unified_preflight
+            else:
+                from unified import preflight as unified_preflight
             unified_preflight(a.output/'unified-preflight')
         if a.dn_scan:
             from dn_candidate import preflight
@@ -64,8 +78,18 @@ def main():
             qn, kn = cfg['q_len'], cfg['kv_len']
             output = a.output/f'q{qn}-kv{kn}'
             output.mkdir()
-            kernel = peer.build_mha_kernel(dict(dynamic=bool(cfg.get('dynamic')), shapes=[(qn, kn)]), qn, kn)
-            candidates = {'peer_original': kernel}
+            if a.pr3896:
+                from pr3896.upstream_49a5122.core import flash_attention_fwd as pr_original
+                import tilelang.ascend.language as T
+                # Use the actual, pinned PR module instead of the peer's copied implementation.
+                q_symbol = T.dynamic('q_len') if cfg.get('dynamic') else qn
+                k_symbol = T.dynamic('kv_len') if cfg.get('dynamic') else kn
+                kernel = tilelang.compile(pr_original(q_symbol,k_symbol,head_dim=128,out_dtype='float32'),
+                    out_idx=-1,pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH:True})
+                candidates = {'pr3896_original':kernel}
+            else:
+                kernel = peer.build_mha_kernel(dict(dynamic=bool(cfg.get('dynamic')), shapes=[(qn, kn)]), qn, kn)
+                candidates = {'peer_original': kernel}
             unsupported = {}
             stream_supported = qn % 128 == 0 and kn % 128 == 0 and not cfg.get('dynamic')
             if a.stream_scan and not stream_supported:
@@ -74,8 +98,12 @@ def main():
                 print('[candidate-unsupported]', json.dumps(dict(q_len=qn, kv_len=kn,
                       candidates=unsupported)), flush=True)
             if a.unified:
-                from unified import build_candidates as build_unified
-                candidates.update(build_unified(qn,kn,output))
+                if a.pr3896:
+                    from pr3896.optimized_core import build_candidates as build_unified
+                    candidates['pr3896_optimized'] = build_unified(qn,kn,output)['dn_unified']
+                else:
+                    from unified import build_candidates as build_unified
+                    candidates.update(build_unified(qn,kn,output))
             elif a.main_scan:
                 from main_candidates import build_candidates
                 if not a.stream_scan or stream_supported:
@@ -118,7 +146,12 @@ def main():
                     passed = (y.shape == expected.shape and y.dtype == torch.float32
                               and bool(torch.isfinite(y).all())
                               and torch.allclose(y.float(), expected.float(), atol=.05, rtol=.05))
-                    records.append(dict(label=label, seed=seed, max_abs=diff.max().item(), passed=passed))
+                    check = dict(label=label, seed=seed, max_abs=diff.max().item(), passed=passed)
+                    if a.pr3896:
+                        relative = diff.max().item()/max(expected.abs().max().item(),1e-30)
+                        check['pr_relative_max'] = relative
+                        check['passed'] = passed = passed and relative < .05
+                    records.append(check)
                     (output/'correctness.json').write_text(json.dumps(records, indent=2))
                     if not passed:
                         raise AssertionError('Accuracy failed: '+label)
@@ -168,11 +201,15 @@ def main():
                 components[label] = dict(partial_us=partial_ms*1000, merge_us=merge_ms*1000,
                     isolated_sum_us=(partial_ms+merge_ms)*1000)
             row = dict(q_len=qn, kv_len=kn, metadata='cached', tl_output='float32', ac_output='bfloat16',
+                tl_source='PR3896@49a51226eb4068d5c0bf205cee886d2a7dcf0b05' if a.pr3896 else 'peer_method',
                 timings=timings, components=components, accuracy=records, unsupported_candidates=unsupported,
                 work_plans={label:fn.work_plan for label,fn in candidates.items() if hasattr(fn,'work_plan')},
                 ac_over_candidate={label: timings['ascendc']['msprof_us']/t['msprof_us']
                                    for label, t in timings.items() if label!='ascendc'})
             results.append(row)
+            if a.pr3896:
+                row['pr_original_over_optimized'] = (timings['pr3896_original']['msprof_us'] /
+                                                     timings['pr3896_optimized']['msprof_us'])
             (a.output/'summary.json').write_text(json.dumps(results, indent=2))
             print('[main-kernel]' if a.main_scan else '[split-kv]', json.dumps(row), flush=True)
             if a.profile_pipes:
