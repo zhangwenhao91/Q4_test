@@ -248,10 +248,9 @@ def flash_attention_fwd(
     if partition is not None:
         if not return_lse or out_dtype != "float32":
             raise ValueError("Partitioned attention requires FP32 partials and LSE")
-        expected = plan(q_len, kv_len, partition["cores"])
-        for key in ("cores", "slots", "total_tasks", "kv_blocks"):
-            if partition[key] != expected[key]:
-                raise ValueError(f"Inconsistent attention partition: {key}")
+        validate_plan(q_len, partition)
+        if partition["kv_blocks"] * BC != kv_len:
+            raise ValueError("Partition KV length does not match the attention input")
         STREAM_CORES = partition["cores"]
         STREAM_SLOTS = partition["slots"]
         STREAM_TASKS = partition["total_tasks"]
@@ -506,6 +505,20 @@ def flash_attention_fwd(
     return main_with_lse
 
 
+def device_core_count():
+    """Read available Cube cores on the current logical NPU, not across cards."""
+    import torch
+
+    props = torch.npu.get_device_properties(torch.npu.current_device())
+    try:
+        cores = int(props.cube_core_num)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RuntimeError("Cannot determine this NPU's available Cube core count") from exc
+    if cores <= 0:
+        raise RuntimeError("The current NPU reports no available Cube cores")
+    return cores
+
+
 def plan(q_len, kv_len, available_cores):
     if any(type(x) is not int for x in (q_len, kv_len, available_cores)):
         raise TypeError("Q/KV lengths and available_cores must be integers")
@@ -527,6 +540,44 @@ def plan(q_len, kv_len, available_cores):
     )
 
 
+def validate_plan(q_len, work):
+    """Reject inconsistent shape, ownership or allocation metadata before compilation."""
+    if not isinstance(work, dict):
+        raise TypeError("work must be a plan dictionary")
+    keys = ("q_tiles", "kv_blocks", "total_tasks", "cores", "slots", "max_tasks_per_core")
+    for key in keys + ("available_aic",):
+        if key not in work:
+            raise ValueError(f"Missing partition field: {key}")
+        if type(work[key]) is not int or work[key] <= 0:
+            raise ValueError(f"Partition field must be a positive integer: {key}")
+    expected = plan(q_len, work["kv_blocks"] * 128, work["cores"])
+    for key in keys:
+        if work[key] != expected[key]:
+            raise ValueError(f"Inconsistent partition for q_len={q_len}: {key}")
+    if work["available_aic"] < work["cores"]:
+        raise ValueError("Partition uses more cores than are available")
+
+
+def preflight_cases(available_cores):
+    """Small direct, cross-core and tail cases plus a full-device ownership case."""
+    if type(available_cores) is not int or available_cores <= 0:
+        raise ValueError("available_cores must be a positive integer")
+    small = min(2, available_cores)
+    # At least two KV blocks per core allows a nontrivial split at full core count.
+    # For 28 cores this remains Q4097/KV256; 32 cores uses Q4609/KV256.
+    full_tiles = available_cores + 5
+    if available_cores > 1 and full_tiles % available_cores == 0:
+        full_tiles += 1
+    full_q = (full_tiles - 1) * 128 + 1
+    return [
+        (128, 256, small),
+        (384, 512, small),
+        (257, 512, small),
+        (321, 512, small),
+        (full_q, 256, available_cores),
+    ]
+
+
 def merge_program(q_len, work, rows=64):
     """Merge the at-most-two owners of each Q tile using LSE weights.
 
@@ -535,7 +586,8 @@ def merge_program(q_len, work, rows=64):
     contiguous core intervals. For an unsplit tile both owners coincide;
     merging that state twice with equal weights returns the original output.
     """
-    if q_len <= 0 or rows not in (16, 32, 64):
+    validate_plan(q_len, work)
+    if type(rows) is not int or rows not in (16, 32, 64):
         raise ValueError("Invalid merge configuration")
     cores, slots, total, nk = [work[k] for k in ("cores", "slots", "total_tasks", "kv_blocks")]
     storage_rows = cores * slots * 128
@@ -587,9 +639,8 @@ def merge_program(q_len, work, rows=64):
 
 def build_candidates(q_len, kv_len, output_dir, force_cores=None):
     import tilelang
-    import torch
 
-    actual = int(torch.npu.get_device_properties(0).cube_core_num)
+    actual = device_core_count()
     if force_cores is not None and (type(force_cores) is not int or not 0 < force_cores <= actual):
         raise ValueError("Invalid forced core count")
     work = plan(q_len, kv_len, force_cores or actual)
@@ -647,13 +698,13 @@ def preflight(output_dir):
     import torch
 
     checks = []
-    for qn, kn, cores in [
-        (128, 256, 2),
-        (384, 512, 2),
-        (257, 512, 2),
-        (321, 512, 2),
-        (4097, 256, 28),
-    ]:
+    actual = device_core_count()
+    print("[preflight-device]", json.dumps(dict(available_aic=actual)), flush=True)
+    if actual == 1:
+        print(
+            "[preflight-device] Single-core device: cross-core merging cannot be tested", flush=True
+        )
+    for qn, kn, cores in preflight_cases(actual):
         functions = build_candidates(qn, kn, Path(output_dir) / f"q{qn}-k{kn}", force_cores=cores)
         for seed in (42, 43, 44):
             torch.manual_seed(seed)

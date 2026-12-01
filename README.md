@@ -634,3 +634,26 @@ work_plan新增attention_impl=direct_dsl，与已有merge_impl=direct_dsl共同�
 全部8规格在msprof、Event和wall计时下均领先AC。与前一轮1c1d326清理版单进程数据比较，未见明显性能退化；该历史比较不是同进程A/B，也不宣称性能改善来自本次重构。当前版仅完成本批一个进程，不沿用旧源码三进程报告作为新版三进程验证。
 
 规范性整理的两阶段设备回归现均通过：第一轮清理接口/冗余，第二轮移除活跃算子的AST和动态源码导入。当前交付文件保持operators/mha/pr3896/optimized_core.py；测试入口仍是bash run_optimized.sh pr3896。测试条件仍限定28 AIC、cached、BF16输入、TL FP32输出/AC BF16输出、非因果无dropout及按长度特化。未重新启动已取消的最小删减实验，也不改变原PR快照。
+### 自动识别当前NPU核数与主机侧计划校验
+
+当前正式调度和预检查统一调用device_core_count()：使用torch.npu.current_device()选择当前逻辑设备，读取get_device_properties(...).cube_core_num。这里是当前卡/实例可用Cube核数，不是多卡求和，不计入AIV，也不假定满配32核。无法取得正核数时明确报错，不静默猜测核数。
+
+预检查的小规格用min(2,实际核数)，最后一项按实际核数生成非整块Q和KV256分区，确保多核情况下有跨核归并。28核仍用Q4097/KV256，32核用Q4609/KV256；对其他核数若恰好整除则调整Q块数，避免最后一项退化为无跨核分界。单核设备正常检查直出与尾块，但明确报告无法验证跨核合并。
+
+validate_plan()统一在partitioned attention与merge_program入口校验Q块数、KV块数、总任务、核数、槽位、最大任务数及可用核数。merge_program(257, plan(128,128,1))现会在构建DSL前报错。部分Attention还单独检查输入KV长度是否与分区一致，rows限制为受支持整数配置。
+
+本机检查了1/2/3/5/8/14/16/28/32/64核的预检查计划、多核分界覆盖、错误字段/不匹配Q拒绝，以及mock当前设备编号2时读取的确是设备2。全部计算宏与直出、LSE、partial、merge kernel AST保持原样，Black和Ruff检查通过。并未测量新性能，也未重构三条路径的缓冲重复部分。
+
+服务器可先做设备识别和预检查，避免为仅主机侧改动重复全套性能测试：
+
+```bash
+git pull --ff-only
+python - <<'PY'
+import torch_npu
+from operators.mha.pr3896.optimized_core import device_core_count, preflight
+print('Available AIC:', device_core_count())
+preflight('results/mha-auto-cores')
+PY
+```
+
+在原zwh/CANN环境下执行；完整比较入口bash run_optimized.sh pr3896保持不变。当前仅新增主机校验和设备识别，先前48条全直接DSL设备结果保留其原提交记录，不冒充本次设备验证。
