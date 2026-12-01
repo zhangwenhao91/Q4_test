@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 : "${ASCEND_HOME_PATH:?Source CANN first}"
 source operators/mha/env_recovered.sh
 MODE="${1:-smoke}"
-case "$MODE" in smoke) EXTRA=();; merge-scan) EXTRA=(--merge-scan);; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|merge-scan|all]'; exit 2;; esac
+case "$MODE" in smoke) EXTRA=();; merge-scan) EXTRA=(--merge-scan);; main-scan) EXTRA=(--main-scan);; main-all) EXTRA=(--main-scan --all);; all) EXTRA=(--all);; *) echo 'Usage: bash run_optimized.sh [smoke|merge-scan|main-scan|main-all|all]'; exit 2;; esac
 OUT="$(pwd)/results/mha-split-kv/$(date +%Y%m%d-%H%M%S)-$MODE-$$"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/runner.log") 2>&1
@@ -13,4 +13,4 @@ git rev-parse HEAD > "$OUT/revision.txt"
 python -m pip freeze > "$OUT/pip-freeze.txt"
 npu-smi info > "$OUT/npu-smi.txt"
 python operators/mha/peer_method/bench_split.py --output "$OUT/run" "${EXTRA[@]}"
-echo "Paste [split-kv] lines and any exception from $OUT/runner.log into error.txt."
+echo "Paste [main-kernel] or [split-kv] lines and any exception from $OUT/runner.log into error.txt."

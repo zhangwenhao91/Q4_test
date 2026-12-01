@@ -73,3 +73,21 @@ bash run_optimized.sh merge-scan
 ```
 
 输出components记录单独阶段耗时，isolated_sum_us仅供诊断；独立测量可能改变缓存与调度，不能用阶段和替代完整调用链耗时。所有候选继续先检查seed42/43/44精度。该扫描尚未NPU验证。
+
+
+## 主Attention内核候选
+
+合并扫描结果归档于captures/20261201_merge_scan/summary.json。21项精度记录通过，最佳split2_merge64为53.846微秒，原版54.660、AC42.979微秒；部分Attention自身约49.4微秒，继续只调合并无法达到当前AC耗时，因此暂停这条扫描。
+
+下一轮使用单内核，保持peer cached及FP32输出：
+
+```bash
+git pull --ff-only
+bash run_optimized.sh main-scan
+```
+
+先测S4096，生成两条候选：unitflag仅向原peer MHA的成对GEMM/dual_copy加入unit_flag_ctrl=3；gqa_core直接采用同一参考仓库固定17dfb9c的GQA核心，在单头二维输入下执行同一Attention计算。后者组合了Q常驻L0A、减少Softmax得分回写、延后正比例缩放以及unit flags等变化，不把组合收益归因于单项。
+
+不改变默认基线测试文件或metadata模式。仍以seed42/43/44、allclose(.05,.05)检查精度，通过后使用peer的msprof2/5方法同机对比原版与AC，并保留Event/wall辅助计时。没有本轮NPU结果前不能认定支持unit flags或有性能收益。
+
+成功后可使用main-all扩展到六个原先落后的中大规格；gqa_core本身只支持Q对齐，不参与Q4097场景，unitflag保留peer的动态Q/KV路径。生成源码随每个规格保存，参考GQA原文件及哈希位于operators/mha/peer_method/gqa_core。初筛结果仍需独立进程复测才能采用。

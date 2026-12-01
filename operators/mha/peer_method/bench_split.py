@@ -17,6 +17,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--all', action='store_true')
     p.add_argument('--merge-scan', action='store_true')
+    p.add_argument('--main-scan', action='store_true')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     import torch
@@ -49,10 +50,14 @@ def main():
             output.mkdir()
             kernel = peer.build_mha_kernel(dict(dynamic=bool(cfg.get('dynamic')), shapes=[(qn, kn)]), qn, kn)
             candidates = {'peer_original': kernel}
-            for splits in (2, 4):
-                if kn % (128*splits) == 0:
-                    for rows in ((16, 32, 64) if a.merge_scan else (16,)):
-                        candidates[f'split{splits}_merge{rows}'] = build(qn, kn, splits, output, merge_rows=rows)
+            if a.main_scan:
+                from main_candidates import build_candidates
+                candidates.update(build_candidates(qn, kn, output))
+            else:
+                for splits in (2, 4):
+                    if kn % (128*splits) == 0:
+                        for rows in ((16, 32, 64) if a.merge_scan else (16,)):
+                            candidates[f'split{splits}_merge{rows}'] = build(qn, kn, splits, output, merge_rows=rows)
             records = []
             # Check the peer accuracy distribution, not only scaled performance inputs.
             for seed in (42, 43, 44):
@@ -117,8 +122,8 @@ def main():
                                    for label, t in timings.items() if label!='ascendc'})
             results.append(row)
             (a.output/'summary.json').write_text(json.dumps(results, indent=2))
-            print('[split-kv]', json.dumps(row), flush=True)
-    print('Screening completed. Multi-kernel msprof aggregation must be reviewed before accepting a speedup.')
+            print('[main-kernel]' if a.main_scan else '[split-kv]', json.dumps(row), flush=True)
+    print('Screening completed; candidates require repeated confirmation before adoption.')
 
 
 if __name__ == '__main__':
