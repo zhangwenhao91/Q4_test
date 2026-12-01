@@ -598,3 +598,12 @@ git pull --ff-only
 五个实际使用合并kernel的Stream规格，相比此前生成源码版三进程耗时中位数，差异均在约0.4%以内，支持本次直接DSL重写未造成明显性能退化。7168本轮变化发生在无需合并的direct路径，不能归因于新合并kernel。新版本本批仅一进程，不称为已独立三进程复验；旧报告仍指旧生成源码版。
 
 当前正式源码继续为operators/mha/pr3896/optimized_core.py，保留直接DSL合并。适用条件仍为28 AIC、cached、TL FP32输出/AC BF16输出、长度特化、非因果无dropout；没有变更测试口径以过线。本机AST等价性及本轮NPU精度/性能结果共同支撑保留该改写，不继续已取消的最小删减实验。
+### 规范性清理第一轮（待NPU复测）
+
+本轮先清理接口与冗余，不重构Attention AST构建。optimized_core.py移除重复math导入，按100列格式化；删除Softmax中无用old_m_ub/row_sum_ub参数、kv_auto中无用Q_shared及其透传；删除完全未使用的old_m_ub分配与直出分支的无用scratch。LSE分支仍需要的临时缓冲明确命名为lse_ub。去掉已经失效的allow_q_tail转换，增加partial_tree预期mt首语句及pipeline/输出改写数量检查，结构不符就报错。
+
+主机侧assert改为明确ValueError/TypeError，校验正整数规格、KV对齐、有效block数量与正有限scale等，检查不依赖Python优化开关。build()说明其为正式FP32、D128、非因果无dropout、长度特化入口；flash_attention_fwd为底层DSL构建器，继承的cast/LSE路径不代表已通过完整对外能力验证。增加最多两个所属核的分区性质说明，NZ步长表达式加显式括号。
+
+本机规范化比较：去除明确冗余参数/缓冲后，全部计算宏及main/main_with_lse AST与前版相同；30组规格/核数组合生成语法及宏调用数量检查通过，非法规格校验通过。Black格式化及Ruff导入/重复/未使用导入检查通过。历史已停止的ablate工具改用AST定位，避免源码排版清理后旧字符串匹配失效；这不是重新启用删减实验。
+
+前版已验证源码保留在7c965ce。本轮删除缓冲仍可能影响编译布局，不能仅凭AST比较保证性能；请执行git pull --ff-only及bash run_optimized.sh pr3896复测。回传main-kernel或异常。设备精度和性能通过后再独立处理部分Attention构建的AST去除，不将两轮重构混在一起，也不声称本轮已全部消除AST。
