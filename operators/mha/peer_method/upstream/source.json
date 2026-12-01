@@ -1,0 +1,13 @@
+{
+  "repository": "https://gitcode.com/leonardzzZ/tilelang-op-tests",
+  "revision": "17dfb9c11e690c87f66c119e38844e3045a84f40",
+  "files": {
+    "test_mha.py": "084674d51b9483475492e107a4a9a63ef2fb992e221a26985b4abe5afec64b66",
+    "test_mha_baseline.py": "696e2531f5bb9ac15ed55037dab5f11f011ae90d5d49dde7b7b88496af66cbe9"
+  },
+  "adaptation": "tests/test_mha_baseline.py: regenerate metadata within timed callable; other test unchanged",
+  "adapted_sha256": {
+    "test_mha.py": "084674d51b9483475492e107a4a9a63ef2fb992e221a26985b4abe5afec64b66",
+    "test_mha_baseline.py": "0df2474cd2eaeb52a6ebb26b9d001fc7b495acd5da98daa8cda02b33d1613a3e"
+  }
+}

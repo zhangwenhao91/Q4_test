@@ -57,3 +57,27 @@ setup_runtime.sh通过符号链接复用旧Q4的third_party/ops-transformer-q4fa
 | operators/mha/pr3896/summarize.py | 无NPU汇总计时与逐进程加速比 |
 
 测试环境由新运行实际记录，不能假定为32核950DT。当前用例仅覆盖Q和KV等长，不覆盖独立sq/T、完整MHA投影层或反向。
+
+
+## 按对方测试方法重跑
+
+新增`operators/mha/peer_method`，来源leonardzzZ/tilelang-op-tests固定17dfb9c11e690c87f66c119e38844e3045a84f40。upstream保留原文件，tests保留执行版本，source.json保存两组SHA256。
+
+沿用现有环境和setup_runtime.sh关联的AC安装，执行：
+
+```bash
+git pull --ff-only
+bash operators/mha/peer_method/run.sh smoke
+# smoke成功后：
+bash operators/mha/peer_method/run.sh all
+```
+
+此入口与原`bash run.sh all`分开。对方正确性表为11组配置、16组shape，含sq≠T、动态Q和KV、KV对齐到128、最大64K；其TL自身性能测试含4个shape并对比PyTorch SDPA；AC对比包含8个shape，非对齐Q使用动态TL，对齐点使用静态TL。
+
+保留对方的FP32 TL输出、BF16 AC输出；参考为NPU SDPA结果转FP32，逐元素allclose(rtol=atol=0.05)。保留其msprof_detail及30/500参数用于TL/SDPA性能测试，msprof及2/5用于AC对比，AC对比默认1轮。该结果不能作为同输出类型、CPU FP32参考或原Event方法的等价重测；AC性能脚本本身不核对AC结果精度，不声称补做了此项。
+
+按用户既定要求唯一调整数值执行边界：AC metadata移入每次计时调用内，使用per_call，区别于对方cached。对方原文件中的cached说明仍保留用于溯源，以此说明和执行版本为准。
+
+外层运行脚本增加环境留档和JUnit检查，任何skip都不算完整通过。环境仍使用我们固定版本的AC依赖，不假定与对方服务器相同。完整运行含64K大规格，执行时间和内存占用会明显高于之前小规格。
+
+结果写入results/mha-peer独立目录。请把runner.log中[correctness]、[perf]行、pytest结尾及summary.txt贴到error.txt；失败提供完整异常。本地仅完成静态检查，NPU正确性及加速比待实测。
