@@ -411,3 +411,8 @@ y = attention(q, k, v)  # FP32 [4097, 128]
 四路版列为之前三个进程的中位数，循环版为本次一个进程内三次msprof中位数，不是同进程A/B。当前循环版不能沿用“全部规格超过AC”的结论。串行maximum/block_sum带来更长依赖链，是退化的合理解释，但需代码生成或流水分析才能确定贡献，不能由本次数据分离最大值循环与求和循环各自的影响。
 
 本次保留用户要求的循环写法，不静默恢复四路版。已验证性能版本仍可在6db492a的mha_unified.py取得。兼顾源码简洁与原有性能的后续方向是用编译前的Python循环生成四条独立寄存器链，保留设备端四路累加和原求和顺序；直接给串行循环加unroll不能保证自动恢复独立累加链。
+### 寄存器数组＋显式展开四路版（待NPU测量）
+
+当前mha_unified.py将maximum和sums各分配为S.alloc_local((4,), accum_dtype)，初始化和每组4个KV行的更新均使用T.unroll(4, explicit=True)。设备逻辑恢复四条独立累计链，末尾按(0+1)+(2+3)的结构归约，与历史四路版求和次序一致，源码保留循环。NZ概率写入仍按KV行0到127的顺序。分区公式、合并配置及输出类型不变。work_plan新增softmax_impl=four_chain_register_array_unroll以区分版本。
+
+本机检查了API源文件提供alloc_local/unroll、四路索引覆盖、各规格及尾块生成AST。寄存器数组实际是否被编译器标量化、展开后能否恢复历史性能，以及当前服务器分支能否编译，必须在NPU确认，不预先宣布恢复性能。执行git pull --ff-only后运行bash run_optimized.sh unified，回传unified-preflight/main-kernel及任何完整异常。先进行一轮筛查；若恢复性能再做三进程确认。

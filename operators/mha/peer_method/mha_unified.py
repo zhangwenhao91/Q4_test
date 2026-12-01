@@ -75,25 +75,35 @@ def flash_attention_fwd(q_len, kv_len, head_dim=128, *, out_dtype='bfloat16', so
             previous_max = S.vld(m_ub[0], 'NORM')
             packed_mask = S.pset(16, 'PAT_VL64')
             probability_ptr = S.make_ubuf_ptr(T.access_ptr(P_nz_ub[0, 0], 'w', BC + 1, ROWS), 'bfloat16')
-            maximum = S.alloc_var(accum_dtype)
-            maximum = S.vdup(-T.infinity(accum_dtype), accum_dtype, mask)
-            for j in range(BC):
-                score = S.vld(S_ub[j, 0], 'NORM')
-                maximum = S.vmax(maximum, score, mask)
-            scaled_max = S.vmuls(maximum, T.float32(scale), mask)
+            # Four independent chains, expressed as compile-time unrolled loops.
+            maximum = S.alloc_local((4,), accum_dtype)
+            for i in T.unroll(4, explicit=True):
+                maximum[i] = S.vdup(-T.infinity(accum_dtype), accum_dtype, mask)
+            for j in range(0, BC, 4):
+                for i in T.unroll(4, explicit=True):
+                    score = S.vld(S_ub[j + i, 0], 'NORM')
+                    maximum[i] = S.vmax(maximum[i], score, mask)
+            maximum01 = S.vmax(maximum[0], maximum[1], mask)
+            maximum23 = S.vmax(maximum[2], maximum[3], mask)
+            scaled_max = S.vmuls(S.vmax(maximum01, maximum23, mask), T.float32(scale), mask)
             next_max = S.vmax(previous_max, scaled_max, mask)
             alpha = S.vexpdif(previous_max, next_max, mask)
             S.vsts(m_ub[0], next_max, mask, 'NORM_B32')
             S.vsts(alpha_ub[0], alpha, mask, 'NORM_B32')
-            block_sum = S.alloc_var(accum_dtype)
-            block_sum = S.vdup(T.float32(0), accum_dtype, mask)
-            for j in range(BC):
-                value = S.vmuls(S.vld(S_ub[j, 0], 'NORM'), T.float32(scale), mask)
-                probability = S.vexpdif(value, next_max, mask)
-                block_sum = S.vadd(block_sum, probability, mask)
-                cast = S.vcvt(probability, 'bfloat16', mask, part=0)
-                packed_bits = S.vpack(T.reinterpret(cast, 'uint32x64'), part=0)
-                probability_ptr = S.vsstb(T.reinterpret(packed_bits, 'bfloat16x128'), probability_ptr, T.int32(BC + 1 << 16 | 1), packed_mask, update=True)
+            sums = S.alloc_local((4,), accum_dtype)
+            for i in T.unroll(4, explicit=True):
+                sums[i] = S.vdup(T.float32(0), accum_dtype, mask)
+            for j in range(0, BC, 4):
+                for i in T.unroll(4, explicit=True):
+                    value = S.vmuls(S.vld(S_ub[j + i, 0], 'NORM'), T.float32(scale), mask)
+                    probability = S.vexpdif(value, next_max, mask)
+                    sums[i] = S.vadd(sums[i], probability, mask)
+                    cast = S.vcvt(probability, 'bfloat16', mask, part=0)
+                    packed_bits = S.vpack(T.reinterpret(cast, 'uint32x64'), part=0)
+                    probability_ptr = S.vsstb(T.reinterpret(packed_bits, 'bfloat16x128'), probability_ptr, T.int32(BC + 1 << 16 | 1), packed_mask, update=True)
+            sum01 = S.vadd(sums[0], sums[1], mask)
+            sum23 = S.vadd(sums[2], sums[3], mask)
+            block_sum = S.vadd(sum01, sum23, mask)
             denominator = S.alloc_var(accum_dtype)
             denominator = S.vld(l_ub[0], 'NORM')
             S.vmadd(denominator, alpha, block_sum, mask)
@@ -433,7 +443,8 @@ def build_candidates(q_len,kv_len,output_dir,force_cores=None):
     work = plan(q_len,kv_len,force_cores or actual)
     direct = work['q_tiles'] % work['cores'] == 0 and q_len % 128 == 0
     work.update(available_aic=actual, forced_preflight_cores=force_cores,
-                policy='dn_nz_unified', mode='direct' if direct else 'stream', merge_rows=64)
+                policy='dn_nz_unified', mode='direct' if direct else 'stream', merge_rows=64,
+                softmax_impl='four_chain_register_array_unroll')
     # Tail Q always uses partial storage plus a bounded T.copy merge store.
     # It never uses a full-tile dual_copy store into a short final output tile.
     tree = candidate_tree(True) if direct else partial_tree(q_len,kv_len,work)
