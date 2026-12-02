@@ -461,7 +461,15 @@ def merge_program(q_len, work, rows=64):
     return merge
 
 
-def build_candidates(q_len, kv_len, output_dir):
+def build(q_len, kv_len, output_dir):
+    """Public entry: build a length-specialized noncausal, dropout-free MHA.
+
+    Inputs: BF16 tensors [q_len, 128], [kv_len, 128], [kv_len, 128] on the
+    current NPU. Output: FP32 [q_len, 128]. KV must be 128-aligned; Q may have
+    a tail. Compile outside timing, then reuse the returned callable.
+    output_dir stores the work plan and compiler-generated C++; use a separate
+    directory per concurrent build. No dynamic cross-shape reuse is promised.
+    """
     import tilelang
 
     actual = device_core_count()
@@ -509,16 +517,4 @@ def build_candidates(q_len, kv_len, output_dir):
         run.partial, run.merge = (kernel, merge)
     run.work_plan = work
     print("[unified-plan]", json.dumps(work), flush=True)
-    return {"dn_unified": run}
-
-
-def build(q_len, kv_len, output_dir):
-    """Public entry: build a length-specialized noncausal, dropout-free MHA.
-
-    Inputs: BF16 tensors [q_len, 128], [kv_len, 128], [kv_len, 128] on the
-    current NPU. Output: FP32 [q_len, 128]. KV must be 128-aligned; Q may have
-    a tail. Compile outside timing, then reuse the returned callable.
-    output_dir stores the work plan and compiler-generated C++; use a separate
-    directory per concurrent build. No dynamic cross-shape reuse is promised.
-    """
-    return build_candidates(q_len, kv_len, output_dir)["dn_unified"]
+    return run

@@ -689,3 +689,8 @@ run_optimized.sh现在只支持pr3896/all/smoke；默认pr3896为全部8规格�
 bash run_optimized.sh pr3896现在直接进入8规格正式精度及性能测试，仍保留三个种子、shape/dtype/finite、allclose和PR相对误差判据。本文之前的preflight命令仅为历史记录，已不适用于当前源码；历史结果不删除。归档实验中的旧接口不作为当前支持入口。
 
 本机AST对比确认Attention/merge DSL、分区校验、自动核数识别以及正式精度/计时循环均未改变，Black和Ruff检查通过。本次没有新NPU性能数据，最新设备结果仍对应5637072，不另要求为删除预检查重测计算性能。
+### 构建入口合并（2026-12-02）
+
+按用户要求删除build_candidates及单元素dn_unified字典包装，build(q_len,kv_len,output_dir)现在直接完成自动核数识别、分区、编译、导出，并返回run。正式bench_current.py同步直接调用build()；对外仍用attention=build(...)然后attention(q,k,v)。run.partial/run.merge/run.work_plan仍供阶段计时和报告使用，未改动。
+
+本机AST比较确认构建函数仅改变函数名、接口说明和最终返回形式，其余构建步骤相同；其他全部函数AST保持原样。Black和Ruff检查通过。本次没有新的NPU性能数据，也不将历史数据标记为此次重新测量。归档旧实验的build_candidates引用不作为当前支持入口，不继续维护该已取消实验API。

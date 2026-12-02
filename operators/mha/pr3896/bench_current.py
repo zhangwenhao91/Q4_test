@@ -69,9 +69,9 @@ def main():
             )
             candidates = {"pr3896_original": kernel}
             unsupported = {}
-            from pr3896.optimized_core import build_candidates as build_unified
+            from pr3896.optimized_core import build as build_unified
 
-            candidates["pr3896_optimized"] = build_unified(qn, kn, output)["dn_unified"]
+            candidates["pr3896_optimized"] = build_unified(qn, kn, output)
             records = []
             for seed in (42, 43, 44):
                 q, k, v = peer.make_inputs(qn, kn, torch.device("npu"), seed)
