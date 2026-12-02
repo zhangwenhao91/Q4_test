@@ -55,7 +55,11 @@ def main():
     fa, fa_meta = baseline._load_flash_attn()
     cases = list(baseline.BASELINE_CASES)
     if a.smoke:
-        cases = [c for c in cases if c["q_len"] == c["kv_len"] == 4096]
+        cases = [
+            c
+            for c in cases
+            if c["q_len"] == c["kv_len"] and c["q_len"] in ((4096, 7168) if a.dynamic else (4096,))
+        ]
     dynamic = None
     if a.dynamic:
         from pr3896.dynamic_core import build as build_dynamic

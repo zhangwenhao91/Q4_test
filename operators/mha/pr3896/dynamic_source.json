@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/zhangwenhao91/tilelang-asc",
-  "revision": "b42d7a85ae1fbfc4c52732628ec44df491b99b89",
+  "revision": "7bbe1a4137dacf95b2864560a15f3976a6a22328",
   "path": "examples/ascend/flash_attention/core.py",
-  "sha256": "3fc2c8b30c44c5a4e57fd30879da8402a381cdb8f9990b507bad522ac6c1eaf9"
+  "sha256": "c7aaa7acf123c6fbdf67b04fffcbb49bfca6b5822d0df25cad9b426ad1a2a839"
 }

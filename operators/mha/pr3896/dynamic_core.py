@@ -63,17 +63,16 @@ def flash_attention_fwd(
         raise ValueError("softmax_scale must be finite and positive")
     NUM_M_TILES = (q_len + BR - 1) // BR
     NUM_KV_BLOCKS = kv_len // BC
+    dynamic_persistent = num_blocks is not None and not isinstance(q_len, int)
     if num_blocks is None:
         NUM_BLOCKS = NUM_M_TILES
         M_TILES_PER_BLOCK = 1
     else:
-        if not isinstance(q_len, int):
-            raise ValueError("Explicit num_blocks requires a static Q length")
         if type(num_blocks) is not int or num_blocks <= 0:
             raise ValueError("num_blocks must be a positive integer")
-        if NUM_M_TILES % num_blocks:
+        if isinstance(q_len, int) and NUM_M_TILES % num_blocks:
             raise ValueError("Q tiles must divide evenly across num_blocks")
-        NUM_BLOCKS = num_blocks
+        NUM_BLOCKS = T.min(num_blocks, NUM_M_TILES) if dynamic_persistent else num_blocks
         M_TILES_PER_BLOCK = NUM_M_TILES // NUM_BLOCKS
     is_cast_out = out_dtype != accum_dtype
     if out_dtype not in (accum_dtype, "bfloat16", "float16"):
@@ -424,8 +423,8 @@ def flash_attention_fwd(
                         O_tmp_ub: 2,
                     }
                 )
-                for local_mt in T.serial(M_TILES_PER_BLOCK):
-                    mt = bx * M_TILES_PER_BLOCK + local_mt
+                for local_mt in T.serial((NUM_M_TILES - bx + NUM_BLOCKS - 1) // NUM_BLOCKS if dynamic_persistent else M_TILES_PER_BLOCK):
+                    mt = bx + local_mt * NUM_BLOCKS if dynamic_persistent else bx * M_TILES_PER_BLOCK + local_mt
                     T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
                     T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                     init_m_l(m_ub, l_ub)
@@ -504,8 +503,8 @@ def flash_attention_fwd(
                     O_tmp_ub: 2,
                 }
             )
-            for local_mt in T.serial(M_TILES_PER_BLOCK):
-                mt = bx * M_TILES_PER_BLOCK + local_mt
+            for local_mt in T.serial((NUM_M_TILES - bx + NUM_BLOCKS - 1) // NUM_BLOCKS if dynamic_persistent else M_TILES_PER_BLOCK):
+                mt = bx + local_mt * NUM_BLOCKS if dynamic_persistent else bx * M_TILES_PER_BLOCK + local_mt
                 T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
                 T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
                 init_m_l(m_ub, l_ub)
@@ -703,7 +702,7 @@ def build(q_len, kv_len, output_dir):
     a tail. Compile outside timing, then reuse the returned callable.
     output_dir stores the work plan and compiler-generated C++; use a separate
     directory per concurrent build. Pass None for either length to compile
-    a reusable dynamic partial+merge pair; runtime KV remains 128-aligned.
+    reusable dynamic direct/partial/merge kernels; runtime KV remains 128-aligned.
     """
     import tilelang
 
@@ -776,10 +775,16 @@ def _build_dynamic(q_len, kv_len, output_dir):
         pass_configs=flags,
     )
     merge = tilelang.compile(merge_program(q_len, work, kv_len=kv_len), out_idx=[], pass_configs=flags)
+    direct = tilelang.compile(
+        flash_attention_fwd(q_len, kv_len, num_blocks=actual if fixed_q is None else None, out_dtype="float32"),
+        out_idx=-1,
+        pass_configs=flags,
+    )
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "dn_dynamic_main.cpp").write_text(partial.get_kernel_source(), encoding="utf-8")
     (output_dir / "dn_dynamic_merge.cpp").write_text(merge.get_kernel_source(), encoding="utf-8")
+    (output_dir / "dn_dynamic_direct.cpp").write_text(direct.get_kernel_source(), encoding="utf-8")
 
     def run(q, k, v):
         if any(x.ndim != 2 or x.shape[1] != 128 or x.dtype != torch.bfloat16 or not x.is_contiguous() for x in (q, k, v)):
@@ -798,6 +803,8 @@ def _build_dynamic(q_len, kv_len, output_dir):
         if (fixed_q is not None and nq != fixed_q) or (fixed_kv is not None and nk != fixed_kv):
             raise ValueError("Input length differs from the fixed build dimension")
         allocation = plan(nq, nk, actual)
+        if nq % 128 == 0 and allocation["q_tiles"] % allocation["cores"] == 0:
+            return direct(q, k, v)
         storage_rows = allocation["cores"] * allocation["slots"] * 128
         parts = torch.empty((storage_rows, 128), dtype=torch.float32, device=q.device)
         lse = torch.empty((storage_rows,), dtype=torch.float32, device=q.device)
@@ -806,8 +813,8 @@ def _build_dynamic(q_len, kv_len, output_dir):
         merge(q, k, parts, lse, output)
         return output
 
-    run.partial, run.merge = partial, merge
-    run.work_plan = dict(mode="dynamic_stream", available_aic=actual, merge_rows=64)
+    run.partial, run.merge, run.direct = partial, merge, direct
+    run.work_plan = dict(mode="dynamic_dispatch", available_aic=actual, merge_rows=64, compiled_kernels=3)
     (output_dir / "work_plan.json").write_text(json.dumps(run.work_plan, indent=2), encoding="utf-8")
     print("[unified-plan]", json.dumps(run.work_plan), flush=True)
     return run

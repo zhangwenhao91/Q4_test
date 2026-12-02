@@ -1,4 +1,4 @@
-"""NPU acceptance: two compilations total, independent runtime Q/KV lengths."""
+"""NPU acceptance: three compilations total, independent runtime Q/KV lengths."""
 
 import argparse
 import hashlib
@@ -34,7 +34,7 @@ def main():
     tilelang.compile = track
     try:
         run = build(None, None, args.output)
-        assert len(compilations) == 2, compilations
+        assert len(compilations) == 3, compilations
         records = []
         with torch.no_grad():
             for qn, kn in (
@@ -44,7 +44,9 @@ def main():
                 (4096, 128),
                 (4097, 256),
                 (4096, 4096),
+                (7168, 7168),
                 (1024, 1024),
+                (4097, 4096),
             ):
                 for seed in (42, 43, 44):
                     torch.manual_seed(seed)
@@ -64,13 +66,13 @@ def main():
                     )
                     torch.testing.assert_close(y, ref, atol=0.05, rtol=0.05)
                     assert relative < 0.05
-                    assert len(compilations) == 2, "Unexpected recompilation"
+                    assert len(compilations) == 3, "Unexpected recompilation"
                     row = dict(
                         q_len=qn,
                         kv_len=kn,
                         seed=seed,
                         relative_max=relative,
-                        compilations=2,
+                        compilations=3,
                         passed=True,
                     )
                     records.append(row)
