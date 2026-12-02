@@ -23,6 +23,11 @@ def main():
     p.add_argument(
         "--smoke", action="store_true", help="Only Q=KV=4096; default tests all eight shapes"
     )
+    p.add_argument(
+        "--dynamic",
+        action="store_true",
+        help="Also reuse one dynamic balanced kernel pair across all shapes",
+    )
     a = p.parse_args()
     source_dir = HERE / "upstream_49a5122"
     manifest = json.loads((source_dir / "source.json").read_text(encoding="utf-8"))
@@ -51,6 +56,11 @@ def main():
     cases = list(baseline.BASELINE_CASES)
     if a.smoke:
         cases = [c for c in cases if c["q_len"] == c["kv_len"] == 4096]
+    dynamic = None
+    if a.dynamic:
+        from pr3896.dynamic_core import build as build_dynamic
+
+        dynamic = build_dynamic(None, None, a.output / "dynamic-build")
     results = []
     with torch.no_grad():
         for cfg in cases:
@@ -72,6 +82,8 @@ def main():
             from pr3896.optimized_core import build as build_unified
 
             candidates["pr3896_optimized"] = build_unified(qn, kn, output)
+            if dynamic is not None:
+                candidates["pr3896_dynamic_balanced"] = dynamic
             records = []
             for seed in (42, 43, 44):
                 q, k, v = peer.make_inputs(qn, kn, torch.device("npu"), seed)
@@ -160,7 +172,7 @@ def main():
                 )
             components = {}
             for label, fn in candidates.items():
-                if not hasattr(fn, "partial"):
+                if fn is dynamic or not hasattr(fn, "partial"):
                     continue
                 parts, lse = fn.partial(q, k, v)
                 torch.npu.synchronize()
