@@ -1,0 +1,10 @@
+{
+  "source": "User-pasted main-kernel lines only; full runner.log, device/frequency records and generated kernels not supplied",
+  "operator_revision": "b42d7a85ae1fbfc4c52732628ec44df491b99b89",
+  "test_revision": "Not supplied in pasted output; results match run_dynamic.sh all schema",
+  "checks": 72,
+  "dynamic_checks": 24,
+  "dynamic_max_relative": 0.0036970326598261445,
+  "msprof_dynamic_wins": 7,
+  "scope": "One process with three same-process profiler measurements per candidate; repeated-process confirmation pending"
+}
