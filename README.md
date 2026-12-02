@@ -666,3 +666,19 @@ PY
 run_optimized.sh现在只支持pr3896/all/smoke；默认pr3896为全部8规格，run.sh和run_matrix.sh也转发到该正式入口。旧根dispatcher保存到operators/mha/history/run_experiments.sh并明确禁止运行。旧支持源码和所有结果保留原位置防止历史链接失效，但不被正式runner导入；仅可按历史记录的Git提交复现，不承诺旧实验与精简算子接口兼容。
 
 本机比较了保留的所有计算宏及main/main_partial/merge：去掉不可达cast分支和别名后与前版AST一致；宏参数数量检查通过。新benchmark的精度种子循环、完整msprof/Event/wall计时循环与旧PR正式路径AST一致。Shell语法、Black和Ruff检查通过；旧模式通过根入口会明确拒绝。本轮不更改数学或性能口径，但由于DSL和runner均有整理，仍应在NPU跑bash run_optimized.sh pr3896确认。先前已验证版保留在4c4344a，不能将其结果冒充本次回归结果。
+### 正式入口及残留分支清理后回归（2026-12-02）
+
+5637072的8条正式记录已归档[captures/20261202_pr3896_formal_cleanup](captures/20261202_pr3896_formal_cleanup)。只包含pr3896_original、pr3896_optimized和ascendc三个计时标签，没有实验候选。48条正式精度记录全部通过，满足PR相对误差、allclose及shape/dtype/finite要求；本批未附预检查日志，不另计数。
+
+| Q×KV | 优化版 / us | AC / us | AC/优化版 |
+| --- | ---: | ---: | ---: |
+| 128×128 | 3.9968 | 6.5600 | 1.6413× |
+| 1024×1024 | 9.4256 | 13.9818 | 1.4834× |
+| 4096×4096 | 34.5340 | 42.8800 | 1.2417× |
+| 7168×7168 | 80.7628 | 82.0780 | 1.0163× |
+| 4097×4096 | 36.8346 | 42.8484 | 1.1633× |
+| 8192×16384 | 200.9116 | 209.5140 | 1.0428× |
+| 32768×32768 | 1514.3468 | 1550.0494 | 1.0236× |
+| 65536×65536 | 5972.1764 | 6125.8442 | 1.0257× |
+
+全部规格在msprof、Event和wall下均领先AC；本轮为单进程回归，不视作新源码三进程确认。精简后的FP32 direct/partial->merge路径及独立正式runner已通过本轮设备回归，当前正式源码继续为operators/mha/pr3896/optimized_core.py，运行bash run_optimized.sh pr3896。条件仍为实际28 AIC、cached、BF16输入、TL FP32输出/AC BF16输出、非因果无dropout及长度特化；本次未增加独立AC数值验证。
