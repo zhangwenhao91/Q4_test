@@ -1,0 +1,7 @@
+{
+  "source": "User-pasted output from requested three-process run; inferred run groups by shape occurrence, no explicit process IDs/revision/device logs supplied",
+  "operator_revision": "7bbe1a4",
+  "checks": 216,
+  "dynamic_checks": 72,
+  "scope": "Three runs per shape; no claim for other devices or matched output dtypes"
+}
