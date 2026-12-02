@@ -44,7 +44,7 @@
  
  
  def flash_attention_fwd(
-@@ -36,160 +25,121 @@
+@@ -36,13 +25,13 @@
      kv_len,
      head_dim=128,
      *,
@@ -57,17 +57,11 @@
 -    return_lse=False,
 +    partition=None,
  ):
-+    """PR-style DSL builder for the optimized FP32 direct and partial paths.
-+
-+    The supported tiling is 128x128 with two stages. Cast output and manual
-+    scheduling paths are not implemented; partition selects internal partials.
-+    """
 +    plan(q_len, kv_len, 1)
      tiling = tiling or FwdTiling()
  
--    # Expand config into compile-time local scalars so the hygienic T.macro
--    # definitions below capture plain values, not dataclass attribute reads.
-+    # Expand config into compile-time local scalars for the hygienic T.macros.
+     # Expand config into compile-time local scalars so the hygienic T.macro
+@@ -50,146 +39,103 @@
      BR = tiling.block_q
      BC = tiling.block_kv
      PIPELINE_STAGES = tiling.num_stages
@@ -82,8 +76,7 @@
 +    if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
 +        raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
      ROWS = BR // 2
--    VL = 64  # Ascend fp32 SIMD lane count
-+    VL = 64
+     VL = 64  # Ascend fp32 SIMD lane count
      D = head_dim
      dtype = "bfloat16"
      accum_dtype = "float32"
@@ -289,7 +282,7 @@
  
      @T.macro
      def accumulate_output(O_tmp_ub, O_ub, alpha_ub):
-@@ -208,7 +158,6 @@
+@@ -208,7 +154,6 @@
          kv,
          K,
          V,
@@ -297,7 +290,7 @@
          K_shared,
          V_shared,
          P_shared,
-@@ -225,64 +174,12 @@
+@@ -225,64 +170,12 @@
          m_ub,
          l_ub,
          alpha_ub,
@@ -364,7 +357,7 @@
  
      @T.macro
      def init_m_l(m_ub, l_ub):
-@@ -314,23 +211,6 @@
+@@ -314,23 +207,6 @@
          T.dual_copy(O_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
  
      @T.macro
@@ -388,7 +381,7 @@
      def store_lse(mt, LSE, m_ub, l_ub, lse_ub):
          with T.SimdVF(latency=256):
              lse_mask = S.pset(32, "PAT_ALL")
-@@ -338,161 +218,151 @@
+@@ -338,161 +214,151 @@
              S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
          T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
  
@@ -635,7 +628,7 @@
                          K_shared,
                          V_shared,
                          P_shared,
-@@ -509,15 +379,178 @@
+@@ -509,15 +375,178 @@
                          m_ub,
                          l_ub,
                          alpha_ub,

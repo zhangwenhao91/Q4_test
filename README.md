@@ -701,3 +701,19 @@ bash run_optimized.sh pr3896现在直接进入8规格正式精度及性能测试
 函数保留head_dim、out_dtype、softmax_scale、num_blocks、tiling等与PR对应的有效参数，partition用于当前部分计算路径；不重新引入已移除的manual_schedule、return_lse和cast分支。默认out_dtype为当前正式路径的float32，区别于PR底层默认bfloat16；PR的MHA example本身也是显式float32。head_dim当前仅128，其他输出类型明确拒绝，非默认正有限scale未做新的设备覆盖验证。
 
 本机检查全部设备宏及main/main_partial AST与前版相同；通过轻量DSL占位检查验证全部8规格默认配置的路径、输入形状和FP32输出保持一致，不支持的tiling会报错。Black/Ruff通过。此次是配置和接口形式调整，不声称增加性能，也没有新NPU测量；build()及正式benchmark的调用方式不变。
+### 对照PR进一步减少无关差异
+
+以49a5122原版逐函数检查，accumulate_output、init_m_l、clear_O_ub、finalize_fp32、store_lse的AST与PR相同，恢复/保留其原始写法。配置展开注释、VL注释恢复原文，删除PR没有且与计算无关的额外builder说明，不再对未修改区域做全文件排版。完整模块AST去除文档字符串后与76988cf一致，Ruff通过，无需因本次纯注释/说明调整重复NPU测量。
+
+当前与PR的剩余差异按以下原因说明，避免将优化、校验及功能收敛混为一谈：
+
+| 修改区域 | 保留修改的原因 |
+| --- | --- |
+| FwdTiling.num_stages及K/V/S缓冲 | 当前设备上已验证两级流水及对应缓冲优于原配置 |
+| qk、pv及相关缓冲布局 | DN转置布局及对应GEMM/搬运，Q常驻L0B，减少重复搬运 |
+| softmax、pack_p | query-lane归约与转置概率NZ布局，四路独立累计保留指令并行机会 |
+| main_partial、merge_program、plan、build | 实际核数下均衡任务、保存和合并部分结果，提供统一可调用入口 |
+| device_core_count、validate_plan及显式异常 | 自动适配核数，防止无效分区和不支持配置进入kernel |
+| 删除cast/manual/独立LSE输出及冗余参数 | 用户此前要求收敛正式FP32功能、删除残留；不是获得性能的必要条件 |
+
+最后一组是功能清理导致的源码差异；若以后要求“纯性能最小补丁”，可单独从PR重新派生并保留原有未用分支，而不是将它描述为性能必须。本轮遵循此前删除残留的决定，未恢复这些分支。所有新增功能保持单文件，未为了缩小单文件diff而将实际改动藏到其他模块。原PR快照保持不变。

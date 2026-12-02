@@ -31,15 +31,11 @@ def flash_attention_fwd(
     tiling=None,
     partition=None,
 ):
-    """PR-style DSL builder for the optimized FP32 direct and partial paths.
-
-    The supported tiling is 128x128 with two stages. Cast output and manual
-    scheduling paths are not implemented; partition selects internal partials.
-    """
     plan(q_len, kv_len, 1)
     tiling = tiling or FwdTiling()
 
-    # Expand config into compile-time local scalars for the hygienic T.macros.
+    # Expand config into compile-time local scalars so the hygienic T.macro
+    # definitions below capture plain values, not dataclass attribute reads.
     BR = tiling.block_q
     BC = tiling.block_kv
     PIPELINE_STAGES = tiling.num_stages
@@ -54,7 +50,7 @@ def flash_attention_fwd(
     if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
         raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
     ROWS = BR // 2
-    VL = 64
+    VL = 64  # Ascend fp32 SIMD lane count
     D = head_dim
     dtype = "bfloat16"
     accum_dtype = "float32"
