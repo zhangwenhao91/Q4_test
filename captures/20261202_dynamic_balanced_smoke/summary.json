@@ -1,0 +1,153 @@
+[
+  {
+    "q_len": 4096,
+    "kv_len": 4096,
+    "metadata": "cached",
+    "tl_output": "float32",
+    "ac_output": "bfloat16",
+    "tl_source": "PR3896@49a51226eb4068d5c0bf205cee886d2a7dcf0b05",
+    "timings": {
+      "pr3896_original": {
+        "msprof_us": 53.918,
+        "msprof_samples_us": [
+          54.305,
+          53.5768,
+          53.918
+        ],
+        "full_chain_event_us": 53.01654934883118,
+        "full_chain_wall_us": 55.03455176949501
+      },
+      "pr3896_optimized": {
+        "msprof_us": 34.662,
+        "msprof_samples_us": [
+          34.742399999999996,
+          34.662,
+          34.22880000000001
+        ],
+        "full_chain_event_us": 33.79859924316406,
+        "full_chain_wall_us": 36.20280185714364
+      },
+      "pr3896_dynamic_balanced": {
+        "msprof_us": 35.2038,
+        "msprof_samples_us": [
+          35.2038,
+          35.0342,
+          35.215
+        ],
+        "full_chain_event_us": 34.3984991312027,
+        "full_chain_wall_us": 36.680500488728285
+      },
+      "ascendc": {
+        "msprof_us": 42.400400000000005,
+        "msprof_samples_us": [
+          42.400400000000005,
+          42.174800000000005,
+          43.04559999999999
+        ],
+        "full_chain_event_us": 41.603198647499084,
+        "full_chain_wall_us": 43.68944792076945
+      }
+    },
+    "components": {
+      "pr3896_optimized": {
+        "partial_us": 30.759400000000003,
+        "merge_us": 5.5636,
+        "isolated_sum_us": 36.323
+      }
+    },
+    "accuracy": [
+      {
+        "label": "pr3896_original",
+        "seed": 42,
+        "max_abs": 0.0003965124487876892,
+        "passed": true,
+        "pr_relative_max": 0.0026027483817858575
+      },
+      {
+        "label": "pr3896_optimized",
+        "seed": 42,
+        "max_abs": 0.0003914758563041687,
+        "passed": true,
+        "pr_relative_max": 0.0025696876721504405
+      },
+      {
+        "label": "pr3896_dynamic_balanced",
+        "seed": 42,
+        "max_abs": 0.0003914758563041687,
+        "passed": true,
+        "pr_relative_max": 0.0025696876721504405
+      },
+      {
+        "label": "pr3896_original",
+        "seed": 43,
+        "max_abs": 0.00035534054040908813,
+        "passed": true,
+        "pr_relative_max": 0.0028764325168292985
+      },
+      {
+        "label": "pr3896_optimized",
+        "seed": 43,
+        "max_abs": 0.0003518983721733093,
+        "passed": true,
+        "pr_relative_max": 0.0028485686411499505
+      },
+      {
+        "label": "pr3896_dynamic_balanced",
+        "seed": 43,
+        "max_abs": 0.0003518983721733093,
+        "passed": true,
+        "pr_relative_max": 0.0028485686411499505
+      },
+      {
+        "label": "pr3896_original",
+        "seed": 44,
+        "max_abs": 0.00046136975288391113,
+        "passed": true,
+        "pr_relative_max": 0.002228502957326061
+      },
+      {
+        "label": "pr3896_optimized",
+        "seed": 44,
+        "max_abs": 0.0004653632640838623,
+        "passed": true,
+        "pr_relative_max": 0.0022477923699145046
+      },
+      {
+        "label": "pr3896_dynamic_balanced",
+        "seed": 44,
+        "max_abs": 0.0004653632640838623,
+        "passed": true,
+        "pr_relative_max": 0.0022477923699145046
+      }
+    ],
+    "unsupported_candidates": {},
+    "work_plans": {
+      "pr3896_optimized": {
+        "q_tiles": 32,
+        "kv_blocks": 32,
+        "total_tasks": 1024,
+        "cores": 28,
+        "available_aic": 28,
+        "slots": 3,
+        "max_tasks_per_core": 37,
+        "policy": "dn_nz_unified",
+        "mode": "stream",
+        "merge_rows": 64,
+        "softmax_impl": "four_chain_register_array_unroll",
+        "merge_impl": "direct_dsl",
+        "attention_impl": "direct_dsl"
+      },
+      "pr3896_dynamic_balanced": {
+        "mode": "dynamic_stream",
+        "available_aic": 28,
+        "merge_rows": 64
+      }
+    },
+    "ac_over_candidate": {
+      "pr3896_original": 0.7863867354130347,
+      "pr3896_optimized": 1.2232531302290695,
+      "pr3896_dynamic_balanced": 1.2044267948346485
+    },
+    "pr_original_over_optimized": 1.555536322197219
+  }
+]

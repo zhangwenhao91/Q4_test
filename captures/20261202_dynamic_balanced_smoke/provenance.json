@@ -1,0 +1,8 @@
+{
+  "source": "User-pasted NPU output; full runner.log and generated kernels were not supplied",
+  "test_repository_revision": "2091e73",
+  "operator_revision": "b42d7a85ae1fbfc4c52732628ec44df491b99b89",
+  "dynamic_checks": 21,
+  "max_relative": 0.0035141806566078245,
+  "scope": "One smoke run; full eight-shape performance and repeated-process stability pending"
+}
