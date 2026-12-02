@@ -1,13 +1,13 @@
 """Optimized MHA derived from tile-ai/tilelang PR #3896 head 49a51226eb4068d5c0bf205cee886d2a7dcf0b05.
 DN/NZ, two-stage pipeline, register-array four-chain softmax and unified scheduling.
-BF16 input, FP32 output, D128, KV128-aligned; Q specialized including tails.
+BF16 input, D128, KV128-aligned. Public build uses FP32 automatic scheduling.
+The low-level PR-style cast/manual/LSE paths are retained; device revalidation is pending.
 Original dynamic flash_attention_fwd remains unchanged in upstream_49a5122/core.py."""
 
 import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-
 import tilelang.ascend.language as T
 from tilelang.ascend.language import simd as S
 from tilelang.layout import make_ascend_compact_nz_layout
@@ -25,30 +25,31 @@ def flash_attention_fwd(
     kv_len,
     head_dim=128,
     *,
-    out_dtype="float32",
+    out_dtype="bfloat16",
     softmax_scale=None,
     num_blocks=None,
     tiling=None,
+    manual_schedule=False,
+    return_lse=False,
     partition=None,
 ):
     plan(q_len, kv_len, 1)
     tiling = tiling or FwdTiling()
-
     # Expand config into compile-time local scalars so the hygienic T.macro
     # definitions below capture plain values, not dataclass attribute reads.
     BR = tiling.block_q
     BC = tiling.block_kv
     PIPELINE_STAGES = tiling.num_stages
-    if any(type(x) is not int for x in (BR, BC, PIPELINE_STAGES)) or (BR, BC, PIPELINE_STAGES) != (
-        128,
-        128,
-        2,
-    ):
+    if any((type(x) is not int for x in (BR, BC, PIPELINE_STAGES))) or (
+        BR,
+        BC,
+        PIPELINE_STAGES,
+    ) != (128, 128, 2):
         raise ValueError(
             "The validated optimized tiling is block_q=128, block_kv=128, num_stages=2"
         )
-    if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
-        raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
+    if type(head_dim) is not int or head_dim != 128:
+        raise ValueError("The optimized paths require head_dim=128")
     ROWS = BR // 2
     VL = 64  # Ascend fp32 SIMD lane count
     D = head_dim
@@ -69,6 +70,9 @@ def flash_attention_fwd(
             raise ValueError("Q tiles must divide evenly across num_blocks")
         NUM_BLOCKS = num_blocks
         M_TILES_PER_BLOCK = NUM_M_TILES // NUM_BLOCKS
+    is_cast_out = out_dtype != accum_dtype
+    if out_dtype not in (accum_dtype, "bfloat16", "float16"):
+        raise ValueError("out_dtype must be float32, bfloat16 or float16")
 
     @T.macro
     def qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
@@ -177,6 +181,54 @@ def flash_attention_fwd(
         pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
         accumulate_output(O_tmp_ub, O_ub, alpha_ub)
 
+    # Retain PR manual Stage ordering; memory/GEMM operands follow the DN layout.
+    @T.macro
+    def kv_manual(
+        kv,
+        K,
+        V,
+        K_shared,
+        V_shared,
+        P_shared,
+        qk_a_l0,
+        qk_b_l0,
+        pv_a_l0,
+        pv_b_l0,
+        qk_acc_l0c,
+        pv_acc_l0c,
+        S_ub,
+        P_nz_ub,
+        O_tmp_ub,
+        O_ub,
+        m_ub,
+        l_ub,
+        alpha_ub,
+    ):
+        with T.Stage(0):
+            T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
+        with T.Stage(1):
+            T.copy(K_shared[0:BC, 0:D], qk_a_l0)
+            T.gemm(
+                qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3
+            )
+        with T.Stage(3):
+            T.dual_copy(qk_acc_l0c, S_ub[0:BC, 0:ROWS], unit_flag_ctrl=3)
+        with T.Stage(5):
+            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub)
+        with T.Stage(6):
+            pack_p(P_nz_ub, P_shared)
+        with T.Stage(3):
+            T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:BC, 0:D])
+        with T.Stage(6):
+            T.copy(P_shared[0:BC, 0:BR], pv_a_l0)
+            T.copy(V_shared[0:BC, 0:D], pv_b_l0)
+            T.gemm(
+                pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_A=True, clear_accum=True, unit_flag_ctrl=3
+            )
+        with T.Stage(7):
+            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D], unit_flag_ctrl=3)
+            accumulate_output(O_tmp_ub, O_ub, alpha_ub)
+
     @T.macro
     def init_m_l(m_ub, l_ub):
         with T.SimdVF(latency=400):
@@ -207,6 +259,23 @@ def flash_attention_fwd(
         T.dual_copy(O_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
 
     @T.macro
+    def finalize_cast(mt, O, O_ub, O_cast_ub, l_ub):
+        with T.SimdVF(latency=1780):
+            normalize_mask = S.pset(32, "PAT_ALL")
+            for i in range(ROWS):
+                denominator = S.vld(l_ub[i], "BRC_B32")
+                for c in range(0, D, VL):
+                    normalized = S.vdiv(S.vld(O_ub[i, c], "NORM"), denominator, normalize_mask)
+                    S.vsts(O_ub[i, c], normalized, normalize_mask, "NORM_B32")
+        with T.SimdVF(latency=193):
+            cast_full = S.pset(32, "PAT_ALL")
+            for r in range(ROWS):
+                for c in range(0, D, VL):
+                    ob = S.vcvt(S.vld(O_ub[r, c], "NORM"), out_dtype, cast_full)
+                    S.vsts(O_cast_ub[r, c], ob, cast_full, "PK_B32")
+        T.dual_copy(O_cast_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
+
+    @T.macro
     def store_lse(mt, LSE, m_ub, l_ub, lse_ub):
         with T.SimdVF(latency=256):
             lse_mask = S.pset(32, "PAT_ALL")
@@ -214,7 +283,12 @@ def flash_attention_fwd(
             S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
         T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
 
+    kv_step = kv_manual if manual_schedule else kv_auto
     if partition is not None:
+        if manual_schedule:
+            raise ValueError("Partitioned attention currently supports automatic scheduling only")
+        if not return_lse or out_dtype != "float32":
+            raise ValueError("Partitioned attention requires FP32 partials and LSE")
         validate_plan(q_len, partition)
         if partition["kv_blocks"] * BC != kv_len:
             raise ValueError("Partition KV length does not match the attention input")
@@ -282,7 +356,7 @@ def flash_attention_fwd(
                             annotations={"enable_offset": True},
                         ):
                             kv = kv_begin + local_kv
-                            kv_auto(
+                            kv_step(
                                 kv,
                                 K,
                                 V,
@@ -307,13 +381,93 @@ def flash_attention_fwd(
                         finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
 
         return main_partial
+    if not return_lse:
+
+        @T.prim_func
+        def main(
+            Q: T.Buffer((q_len, D), dtype),
+            K: T.Buffer((kv_len, D), dtype),
+            V: T.Buffer((kv_len, D), dtype),
+            O: T.Buffer((q_len, D), out_dtype),
+        ):
+            with T.Kernel(NUM_BLOCKS) as bx:
+                Q_shared = T.alloc_l1((BR, D), dtype)
+                K_shared = T.alloc_l1((BC, D), dtype)
+                V_shared = T.alloc_l1((BC, D), dtype)
+                P_shared = T.alloc_l1((BC, BR), dtype)
+                qk_a_l0 = T.alloc_l0a((BC, D), dtype)
+                qk_b_l0 = T.alloc_l0b((BR, D), dtype)
+                pv_a_l0 = T.alloc_l0a((BC, BR), dtype)
+                pv_b_l0 = T.alloc_l0b((BC, D), dtype)
+                qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
+                pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
+                S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
+                P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
+                T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
+                O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
+                O_ub = T.alloc_shared((ROWS, D), accum_dtype)
+                m_ub = T.alloc_shared((ROWS,), accum_dtype)
+                l_ub = T.alloc_shared((ROWS,), accum_dtype)
+                alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
+                T.annotate_buffer_versions(
+                    {
+                        K_shared: 2,
+                        V_shared: 2,
+                        qk_acc_l0c: 2,
+                        pv_acc_l0c: 2,
+                        S_ub: 2,
+                        P_nz_ub: 2,
+                        alpha_ub: 3,
+                        O_tmp_ub: 2,
+                    }
+                )
+                for local_mt in T.serial(M_TILES_PER_BLOCK):
+                    mt = bx * M_TILES_PER_BLOCK + local_mt
+                    T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
+                    init_m_l(m_ub, l_ub)
+                    clear_O_ub(O_ub)
+                    for kv in T.Pipelined(
+                        NUM_KV_BLOCKS,
+                        num_stages=PIPELINE_STAGES,
+                        annotations={"enable_offset": True},
+                    ):
+                        kv_step(
+                            kv,
+                            K,
+                            V,
+                            K_shared,
+                            V_shared,
+                            P_shared,
+                            qk_a_l0,
+                            qk_b_l0,
+                            pv_a_l0,
+                            pv_b_l0,
+                            qk_acc_l0c,
+                            pv_acc_l0c,
+                            S_ub,
+                            P_nz_ub,
+                            O_tmp_ub,
+                            O_ub,
+                            m_ub,
+                            l_ub,
+                            alpha_ub,
+                        )
+                    if is_cast_out:
+                        O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
+                        finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
+                    else:
+                        finalize_fp32(mt, O, O_ub, l_ub)
+
+        return main
 
     @T.prim_func
-    def main(
+    def main_with_lse(
         Q: T.Buffer((q_len, D), dtype),
         K: T.Buffer((kv_len, D), dtype),
         V: T.Buffer((kv_len, D), dtype),
         O: T.Buffer((q_len, D), out_dtype),
+        LSE: T.Buffer((q_len,), accum_dtype),
     ):
         with T.Kernel(NUM_BLOCKS) as bx:
             Q_shared = T.alloc_l1((BR, D), dtype)
@@ -334,6 +488,7 @@ def flash_attention_fwd(
             m_ub = T.alloc_shared((ROWS,), accum_dtype)
             l_ub = T.alloc_shared((ROWS,), accum_dtype)
             alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
+            lse_ub = T.alloc_shared((ROWS,), accum_dtype)
             T.annotate_buffer_versions(
                 {
                     K_shared: 2,
@@ -355,7 +510,7 @@ def flash_attention_fwd(
                 for kv in T.Pipelined(
                     NUM_KV_BLOCKS, num_stages=PIPELINE_STAGES, annotations={"enable_offset": True}
                 ):
-                    kv_auto(
+                    kv_step(
                         kv,
                         K,
                         V,
@@ -376,9 +531,14 @@ def flash_attention_fwd(
                         l_ub,
                         alpha_ub,
                     )
-                finalize_fp32(mt, O, O_ub, l_ub)
+                store_lse(mt, LSE, m_ub, l_ub, lse_ub)
+                if is_cast_out:
+                    O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
+                    finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
+                else:
+                    finalize_fp32(mt, O, O_ub, l_ub)
 
-    return main
+    return main_with_lse
 
 
 def device_core_count():
@@ -526,6 +686,8 @@ def build(q_len, kv_len, output_dir):
             kv_len,
             num_blocks=work["cores"] if direct else None,
             partition=None if direct else work,
+            out_dtype="float32",
+            return_lse=not direct,
         ),
         out_idx=-1 if direct else [-2, -1],
         pass_configs=flags,

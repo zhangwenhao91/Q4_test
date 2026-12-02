@@ -21,14 +21,15 @@
 -
 +"""Optimized MHA derived from tile-ai/tilelang PR #3896 head 49a51226eb4068d5c0bf205cee886d2a7dcf0b05.
 +DN/NZ, two-stage pipeline, register-array four-chain softmax and unified scheduling.
-+BF16 input, FP32 output, D128, KV128-aligned; Q specialized including tails.
++BF16 input, D128, KV128-aligned. Public build uses FP32 automatic scheduling.
++The low-level PR-style cast/manual/LSE paths are retained; device revalidation is pending.
 +Original dynamic flash_attention_fwd remains unchanged in upstream_49a5122/core.py."""
 +
 +import json
  import math
  from dataclasses import dataclass
+-
 +from pathlib import Path
- 
  import tilelang.ascend.language as T
 +from tilelang.ascend.language import simd as S
  from tilelang.layout import make_ascend_compact_nz_layout
@@ -44,37 +45,30 @@
  
  
  def flash_attention_fwd(
-@@ -36,13 +25,13 @@
-     kv_len,
-     head_dim=128,
-     *,
--    out_dtype="bfloat16",
-+    out_dtype="float32",
-     softmax_scale=None,
-     num_blocks=None,
+@@ -42,154 +31,115 @@
      tiling=None,
--    manual_schedule=False,
--    return_lse=False,
+     manual_schedule=False,
+     return_lse=False,
 +    partition=None,
  ):
 +    plan(q_len, kv_len, 1)
      tiling = tiling or FwdTiling()
- 
+-
      # Expand config into compile-time local scalars so the hygienic T.macro
-@@ -50,146 +39,103 @@
+     # definitions below capture plain values, not dataclass attribute reads.
      BR = tiling.block_q
      BC = tiling.block_kv
      PIPELINE_STAGES = tiling.num_stages
-+    if any(type(x) is not int for x in (BR, BC, PIPELINE_STAGES)) or (BR, BC, PIPELINE_STAGES) != (
-+        128,
-+        128,
-+        2,
-+    ):
++    if any((type(x) is not int for x in (BR, BC, PIPELINE_STAGES))) or (
++        BR,
++        BC,
++        PIPELINE_STAGES,
++    ) != (128, 128, 2):
 +        raise ValueError(
 +            "The validated optimized tiling is block_q=128, block_kv=128, num_stages=2"
 +        )
-+    if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
-+        raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
++    if type(head_dim) is not int or head_dim != 128:
++        raise ValueError("The optimized paths require head_dim=128")
      ROWS = BR // 2
      VL = 64  # Ascend fp32 SIMD lane count
      D = head_dim
@@ -111,8 +105,8 @@
 -        assert NUM_BLOCKS > 0
 -        assert NUM_M_TILES % NUM_BLOCKS == 0, "M tiles must divide evenly across cores."
          M_TILES_PER_BLOCK = NUM_M_TILES // NUM_BLOCKS
- 
--    is_cast_out = out_dtype != accum_dtype
+-
+     is_cast_out = out_dtype != accum_dtype
 -    assert out_dtype in (accum_dtype, "bfloat16", "float16"), (
 -        f"out_dtype must be {accum_dtype} (no cast) or a 16-bit type (bfloat16/float16); got {out_dtype!r}."
 -    )
@@ -121,6 +115,9 @@
 -
 -    @T.macro
 -    def qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
++    if out_dtype not in (accum_dtype, "bfloat16", "float16"):
++        raise ValueError("out_dtype must be float32, bfloat16 or float16")
++
 +    @T.macro
 +    def qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
          T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
@@ -282,7 +279,7 @@
  
      @T.macro
      def accumulate_output(O_tmp_ub, O_ub, alpha_ub):
-@@ -208,7 +154,6 @@
+@@ -208,7 +158,6 @@
          kv,
          K,
          V,
@@ -290,7 +287,7 @@
          K_shared,
          V_shared,
          P_shared,
-@@ -225,64 +170,12 @@
+@@ -225,21 +174,19 @@
          m_ub,
          l_ub,
          alpha_ub,
@@ -304,91 +301,73 @@
          pack_p(P_nz_ub, P_shared)
          pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
          accumulate_output(O_tmp_ub, O_ub, alpha_ub)
--
--    @T.macro
--    def kv_manual(
--        kv,
--        K,
--        V,
+ 
++    # Retain PR manual Stage ordering; memory/GEMM operands follow the DN layout.
+     @T.macro
+     def kv_manual(
+         kv,
+         K,
+         V,
 -        Q_shared,
--        K_shared,
--        V_shared,
--        P_shared,
--        qk_a_l0,
--        qk_b_l0,
--        pv_a_l0,
--        pv_b_l0,
--        qk_acc_l0c,
--        pv_acc_l0c,
--        S_ub,
--        P_nz_ub,
--        O_tmp_ub,
--        O_ub,
--        m_ub,
--        l_ub,
--        alpha_ub,
+         K_shared,
+         V_shared,
+         P_shared,
+@@ -256,32 +203,30 @@
+         m_ub,
+         l_ub,
+         alpha_ub,
 -        old_m_ub,
 -        row_sum_ub,
--    ):
+     ):
 -        # Fixed-stage solution under manual per-pipe source ordering. The
 -        # stage vector in source task order is:
 -        # [0,1,1,1,3,5,6,3,6,6,6,7,7].
--        with T.Stage(0):
--            T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
--        with T.Stage(1):
+         with T.Stage(0):
+             T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
+         with T.Stage(1):
 -            T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
 -            T.copy(K_shared[0:BC, 0:D], qk_b_l0)
 -            T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True)
--        with T.Stage(3):
++            T.copy(K_shared[0:BC, 0:D], qk_a_l0)
++            T.gemm(
++                qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3
++            )
+         with T.Stage(3):
 -            T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC])
--        with T.Stage(5):
++            T.dual_copy(qk_acc_l0c, S_ub[0:BC, 0:ROWS], unit_flag_ctrl=3)
+         with T.Stage(5):
 -            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
--        with T.Stage(6):
--            pack_p(P_nz_ub, P_shared)
--        with T.Stage(3):
++            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub)
+         with T.Stage(6):
+             pack_p(P_nz_ub, P_shared)
+         with T.Stage(3):
 -            T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
--        with T.Stage(6):
++            T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:BC, 0:D])
+         with T.Stage(6):
 -            T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
 -            T.copy(V_shared[0:D, 0:BC], pv_b_l0)
 -            T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True)
--        with T.Stage(7):
++            T.copy(P_shared[0:BC, 0:BR], pv_a_l0)
++            T.copy(V_shared[0:BC, 0:D], pv_b_l0)
++            T.gemm(
++                pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_A=True, clear_accum=True, unit_flag_ctrl=3
++            )
+         with T.Stage(7):
 -            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D])
--            accumulate_output(O_tmp_ub, O_ub, alpha_ub)
++            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D], unit_flag_ctrl=3)
+             accumulate_output(O_tmp_ub, O_ub, alpha_ub)
  
      @T.macro
-     def init_m_l(m_ub, l_ub):
-@@ -314,23 +207,6 @@
-         T.dual_copy(O_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
- 
-     @T.macro
--    def finalize_cast(mt, O, O_ub, O_cast_ub, l_ub):
--        with T.SimdVF(latency=1780):
--            normalize_mask = S.pset(32, "PAT_ALL")
--            for i in range(ROWS):
--                denominator = S.vld(l_ub[i], "BRC_B32")
--                for c in range(0, D, VL):
--                    normalized = S.vdiv(S.vld(O_ub[i, c], "NORM"), denominator, normalize_mask)
--                    S.vsts(O_ub[i, c], normalized, normalize_mask, "NORM_B32")
--        with T.SimdVF(latency=193):
--            cast_full = S.pset(32, "PAT_ALL")
--            for r in range(ROWS):
--                for c in range(0, D, VL):
--                    ob = S.vcvt(S.vld(O_ub[r, c], "NORM"), out_dtype, cast_full)
--                    S.vsts(O_cast_ub[r, c], ob, cast_full, "PK_B32")
--        T.dual_copy(O_cast_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
--
--    @T.macro
-     def store_lse(mt, LSE, m_ub, l_ub, lse_ub):
-         with T.SimdVF(latency=256):
-             lse_mask = S.pset(32, "PAT_ALL")
-@@ -338,161 +214,151 @@
-             S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
+@@ -339,7 +284,103 @@
          T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
  
--    kv_step = kv_manual if manual_schedule else kv_auto
+     kv_step = kv_manual if manual_schedule else kv_auto
 -
--    if not return_lse:
 +    if partition is not None:
++        if manual_schedule:
++            raise ValueError("Partitioned attention currently supports automatic scheduling only")
++        if not return_lse or out_dtype != "float32":
++            raise ValueError("Partitioned attention requires FP32 partials and LSE")
 +        validate_plan(q_len, partition)
 +        if partition["kv_blocks"] * BC != kv_len:
 +            raise ValueError("Partition KV length does not match the attention input")
@@ -397,19 +376,95 @@
 +        STREAM_TASKS = partition["total_tasks"]
 +        STREAM_KV_BLOCKS = partition["kv_blocks"]
 +        STORAGE_ROWS = STREAM_CORES * STREAM_SLOTS * BR
- 
-         @T.prim_func
--        def main(
++
++        @T.prim_func
 +        def main_partial(
-             Q: T.Buffer((q_len, D), dtype),
-             K: T.Buffer((kv_len, D), dtype),
-             V: T.Buffer((kv_len, D), dtype),
--            O: T.Buffer((q_len, D), out_dtype),
++            Q: T.Buffer((q_len, D), dtype),
++            K: T.Buffer((kv_len, D), dtype),
++            V: T.Buffer((kv_len, D), dtype),
 +            O: T.Buffer((STORAGE_ROWS, D), out_dtype),
 +            LSE: T.Buffer((STORAGE_ROWS,), accum_dtype),
-         ):
--            with T.Kernel(NUM_BLOCKS) as bx:
++        ):
 +            with T.Kernel(STREAM_CORES) as bx:
++                Q_shared = T.alloc_l1((BR, D), dtype)
++                K_shared = T.alloc_l1((BC, D), dtype)
++                V_shared = T.alloc_l1((BC, D), dtype)
++                P_shared = T.alloc_l1((BC, BR), dtype)
++                qk_a_l0 = T.alloc_l0a((BC, D), dtype)
++                qk_b_l0 = T.alloc_l0b((BR, D), dtype)
++                pv_a_l0 = T.alloc_l0a((BC, BR), dtype)
++                pv_b_l0 = T.alloc_l0b((BC, D), dtype)
++                qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
++                pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
++                S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
++                P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
++                T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
++                O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
++                O_ub = T.alloc_shared((ROWS, D), accum_dtype)
++                m_ub = T.alloc_shared((ROWS,), accum_dtype)
++                l_ub = T.alloc_shared((ROWS,), accum_dtype)
++                alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
++                lse_ub = T.alloc_shared((ROWS,), accum_dtype)
++                T.annotate_buffer_versions(
++                    {
++                        K_shared: 2,
++                        V_shared: 2,
++                        qk_acc_l0c: 2,
++                        pv_acc_l0c: 2,
++                        S_ub: 2,
++                        P_nz_ub: 2,
++                        alpha_ub: 3,
++                        O_tmp_ub: 2,
++                    }
++                )
++                task_begin = bx * STREAM_TASKS // STREAM_CORES
++                task_end = (bx + 1) * STREAM_TASKS // STREAM_CORES
++                first_q = task_begin // STREAM_KV_BLOCKS
++                for slot in T.serial(STREAM_SLOTS):
++                    mt = first_q + slot
++                    kv_begin = T.max(task_begin, mt * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
++                    kv_end = T.min(task_end, (mt + 1) * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
++                    if kv_begin < kv_end:
++                        T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
++                        T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
++                        init_m_l(m_ub, l_ub)
++                        clear_O_ub(O_ub)
++                        for local_kv in T.Pipelined(
++                            kv_end - kv_begin,
++                            num_stages=PIPELINE_STAGES,
++                            annotations={"enable_offset": True},
++                        ):
++                            kv = kv_begin + local_kv
++                            kv_step(
++                                kv,
++                                K,
++                                V,
++                                K_shared,
++                                V_shared,
++                                P_shared,
++                                qk_a_l0,
++                                qk_b_l0,
++                                pv_a_l0,
++                                pv_b_l0,
++                                qk_acc_l0c,
++                                pv_acc_l0c,
++                                S_ub,
++                                P_nz_ub,
++                                O_tmp_ub,
++                                O_ub,
++                                m_ub,
++                                l_ub,
++                                alpha_ub,
++                            )
++                        store_lse(bx * STREAM_SLOTS + slot, LSE, m_ub, l_ub, lse_ub)
++                        finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
++
++        return main_partial
+     if not return_lse:
+ 
+         @T.prim_func
+@@ -352,46 +393,40 @@
+             with T.Kernel(NUM_BLOCKS) as bx:
                  Q_shared = T.alloc_l1((BR, D), dtype)
                  K_shared = T.alloc_l1((BC, D), dtype)
 -                V_shared = T.alloc_l1((D, BC), dtype)
@@ -441,7 +496,6 @@
                  alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
 -                old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
 -                row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
-+                lse_ub = T.alloc_shared((ROWS,), accum_dtype)
                  T.annotate_buffer_versions(
                      {
 -                        K_shared: 3,
@@ -458,105 +512,40 @@
                      }
                  )
 -
--                for local_mt in T.serial(M_TILES_PER_BLOCK):
--                    mt = bx * M_TILES_PER_BLOCK + local_mt
--                    T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+                 for local_mt in T.serial(M_TILES_PER_BLOCK):
+                     mt = bx * M_TILES_PER_BLOCK + local_mt
+                     T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
 -
--                    init_m_l(m_ub, l_ub)
--                    clear_O_ub(O_ub)
++                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
+                     init_m_l(m_ub, l_ub)
+                     clear_O_ub(O_ub)
 -
--                    for kv in T.Pipelined(
--                        NUM_KV_BLOCKS,
--                        num_stages=PIPELINE_STAGES,
--                        annotations={"enable_offset": True},
--                    ):
--                        kv_step(
--                            kv,
--                            K,
--                            V,
+                     for kv in T.Pipelined(
+                         NUM_KV_BLOCKS,
+                         num_stages=PIPELINE_STAGES,
+@@ -401,7 +436,6 @@
+                             kv,
+                             K,
+                             V,
 -                            Q_shared,
--                            K_shared,
--                            V_shared,
--                            P_shared,
--                            qk_a_l0,
--                            qk_b_l0,
--                            pv_a_l0,
--                            pv_b_l0,
--                            qk_acc_l0c,
--                            pv_acc_l0c,
--                            S_ub,
--                            P_nz_ub,
--                            O_tmp_ub,
--                            O_ub,
--                            m_ub,
--                            l_ub,
--                            alpha_ub,
+                             K_shared,
+                             V_shared,
+                             P_shared,
+@@ -418,13 +452,8 @@
+                             m_ub,
+                             l_ub,
+                             alpha_ub,
 -                            old_m_ub,
 -                            row_sum_ub,
--                        )
+                         )
 -
--                    if is_cast_out:
+                     if is_cast_out:
 -                        # Byte reinterpretation only: aliases O_ub, consumes no extra
 -                        # UB capacity or buffer versions.
--                        O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
--                        finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
--                    else:
--                        finalize_fp32(mt, O, O_ub, l_ub)
--
--        return main
-+                task_begin = bx * STREAM_TASKS // STREAM_CORES
-+                task_end = (bx + 1) * STREAM_TASKS // STREAM_CORES
-+                first_q = task_begin // STREAM_KV_BLOCKS
-+                for slot in T.serial(STREAM_SLOTS):
-+                    mt = first_q + slot
-+                    kv_begin = T.max(task_begin, mt * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
-+                    kv_end = T.min(task_end, (mt + 1) * STREAM_KV_BLOCKS) - mt * STREAM_KV_BLOCKS
-+                    if kv_begin < kv_end:
-+                        T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
-+                        T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
-+                        init_m_l(m_ub, l_ub)
-+                        clear_O_ub(O_ub)
-+                        for local_kv in T.Pipelined(
-+                            kv_end - kv_begin,
-+                            num_stages=PIPELINE_STAGES,
-+                            annotations={"enable_offset": True},
-+                        ):
-+                            kv = kv_begin + local_kv
-+                            kv_auto(
-+                                kv,
-+                                K,
-+                                V,
-+                                K_shared,
-+                                V_shared,
-+                                P_shared,
-+                                qk_a_l0,
-+                                qk_b_l0,
-+                                pv_a_l0,
-+                                pv_b_l0,
-+                                qk_acc_l0c,
-+                                pv_acc_l0c,
-+                                S_ub,
-+                                P_nz_ub,
-+                                O_tmp_ub,
-+                                O_ub,
-+                                m_ub,
-+                                l_ub,
-+                                alpha_ub,
-+                            )
-+                        store_lse(bx * STREAM_SLOTS + slot, LSE, m_ub, l_ub, lse_ub)
-+                        finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
-+
-+        return main_partial
- 
-     @T.prim_func
--    def main_with_lse(
-+    def main(
-         Q: T.Buffer((q_len, D), dtype),
-         K: T.Buffer((kv_len, D), dtype),
-         V: T.Buffer((kv_len, D), dtype),
-         O: T.Buffer((q_len, D), out_dtype),
--        LSE: T.Buffer((q_len,), accum_dtype),
-     ):
+                         O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
+                         finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
+                     else:
+@@ -443,56 +472,48 @@
          with T.Kernel(NUM_BLOCKS) as bx:
              Q_shared = T.alloc_l1((BR, D), dtype)
              K_shared = T.alloc_l1((BC, D), dtype)
@@ -589,6 +578,7 @@
              alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
 -            old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
 -            row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
++            lse_ub = T.alloc_shared((ROWS,), accum_dtype)
              T.annotate_buffer_versions(
                  {
 -                    K_shared: 3,
@@ -619,8 +609,7 @@
 -                    annotations={"enable_offset": True},
 +                    NUM_KV_BLOCKS, num_stages=PIPELINE_STAGES, annotations={"enable_offset": True}
                  ):
--                    kv_step(
-+                    kv_auto(
+                     kv_step(
                          kv,
                          K,
                          V,
@@ -628,7 +617,7 @@
                          K_shared,
                          V_shared,
                          P_shared,
-@@ -509,15 +375,178 @@
+@@ -509,11 +530,8 @@
                          m_ub,
                          l_ub,
                          alpha_ub,
@@ -637,16 +626,14 @@
                      )
 -
 -                store_lse(mt, LSE, m_ub, l_ub, row_sum_ub)
--                if is_cast_out:
--                    O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
--                    finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
--                else:
--                    finalize_fp32(mt, O, O_ub, l_ub)
--
--    return main_with_lse
-+                finalize_fp32(mt, O, O_ub, l_ub)
-+
-+    return main
++                store_lse(mt, LSE, m_ub, l_ub, lse_ub)
+                 if is_cast_out:
+                     O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
+                     finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
+@@ -521,3 +539,176 @@
+                     finalize_fp32(mt, O, O_ub, l_ub)
+ 
+     return main_with_lse
 +
 +
 +def device_core_count():
@@ -794,6 +781,8 @@
 +            kv_len,
 +            num_blocks=work["cores"] if direct else None,
 +            partition=None if direct else work,
++            out_dtype="float32",
++            return_lse=not direct,
 +        ),
 +        out_idx=-1 if direct else [-2, -1],
 +        pass_configs=flags,

@@ -717,3 +717,52 @@ bash run_optimized.sh pr3896现在直接进入8规格正式精度及性能测试
 | 删除cast/manual/独立LSE输出及冗余参数 | 用户此前要求收敛正式FP32功能、删除残留；不是获得性能的必要条件 |
 
 最后一组是功能清理导致的源码差异；若以后要求“纯性能最小补丁”，可单独从PR重新派生并保留原有未用分支，而不是将它描述为性能必须。本轮遵循此前删除残留的决定，未恢复这些分支。所有新增功能保持单文件，未为了缩小单文件diff而将实际改动藏到其他模块。原PR快照保持不变。
+### 按PR保留cast、手动调度及完整LSE路径
+
+用户将减少PR差异置于优先位置，当前恢复manual_schedule=False、return_lse=False、底层out_dtype=bfloat16默认值，以及原版finalize_cast宏、kv_manual Stage结构、kv_step选择和main_with_lse输出路径。stage顺序沿用PR，但手动路径的K/Q/V/P搬运和GEMM操作数必须适配当前DN布局及Q常驻，不能原样使用旧[Q,KV]操作数。main、main_with_lse按原版输出类型分支调用finalize_cast或finalize_fp32，未新增独立转换kernel。
+
+正式build()显式指定out_dtype=float32、自动调度，以及Stream时return_lse=True；保留当前已验证口径，不因恢复底层BF16默认值改变性能对比。新partition路径限定自动调度及FP32部分结果，保留的手动功能用于非partition的PR风格完整Attention路径，未声称手动支持新增跨核分区。FwdTiling仍为128/128/2，不恢复原三级配置。
+
+本机确认原finalize_cast AST一致，3种输出dtype×自动/手动×是否LSE共12种主机分支选择及宏参数数量检查通过；正式FP32自动main/partial计算AST与a4ce2f4一致（只规范化静态cast分支及kv_step别名）。这些只是主机/语法检查，恢复的cast、manual、完整LSE路径尚未重新做设备编译和精度验证，不能沿用FP32自动结果证明这些路径可用。
+
+正式入口回归执行git pull --ff-only及bash run_optimized.sh pr3896。保留功能的独立小规模验证命令如下（不属于自动preflight，不增加正式计时范围）：
+
+```bash
+python - <<'PY'
+import math
+import torch
+import torch_npu
+import tilelang
+from operators.mha.pr3896.optimized_core import flash_attention_fwd
+
+torch.npu.set_device(0)
+torch.manual_seed(42)
+cpu = [torch.randn(n, 128, dtype=torch.bfloat16) for n in (128, 256, 256)]
+q, k, v = [x.npu() for x in cpu]
+scores = cpu[0].float() @ cpu[1].float().T / math.sqrt(128)
+ref = scores.softmax(-1) @ cpu[2].float()
+ref_lse = scores.logsumexp(-1)
+for dtype in ('float32', 'bfloat16', 'float16'):
+    for manual in (False, True):
+        for with_lse in (False, True):
+            program = flash_attention_fwd(128, 256, out_dtype=dtype,
+                manual_schedule=manual, return_lse=with_lse)
+            kernel = tilelang.compile(program, out_idx=[-2, -1] if with_lse else -1,
+                pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True})
+            result = kernel(q, k, v)
+            torch.npu.synchronize()
+            out, lse = result if with_lse else (result, None)
+            delta = out.cpu().float() - ref
+            rel = delta.norm().item() / max(ref.norm().item(), 1e-30)
+            maximum = delta.abs().max().item()
+            assert out.dtype == getattr(torch, dtype) and out.shape == q.shape
+            assert torch.isfinite(out).all() and rel <= .01 and maximum <= .02
+            if with_lse:
+                assert lse.shape == ref_lse.shape and lse.dtype == torch.float32
+                assert torch.isfinite(lse).all()
+                assert (lse.cpu() - ref_lse).abs().max().item() <= .02
+            print('[pr-compat]', dtype, manual, with_lse, rel, maximum, 'PASS', flush=True)
+PY
+```
+
+如手动Stage编译失败或精度不通过，提供完整异常；当前尚未声称这些恢复路径已经完成NPU验证。
