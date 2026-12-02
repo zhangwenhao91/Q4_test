@@ -1,0 +1,7 @@
+{
+  "source": "User-pasted main-kernel lines, full revision/device logs not supplied",
+  "operator_revision": "7bbe1a4",
+  "precision_checks": 72,
+  "dynamic_checks": 24,
+  "scope": "One full-shape process, three same-process profiler samples; independent-process stability pending"
+}
