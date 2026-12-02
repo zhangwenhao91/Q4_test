@@ -1,6 +1,6 @@
 # MHA自测与性能优化
 
-当前唯一生效的基线为对方测试方法及cached metadata模式。根目录run.sh和兼容入口run_matrix.sh均仅运行此模式，不再启动原方法或per_call。后续TL优化以该基线同机重测结果为准，尚未验证的新候选不能宣称超过AC。
+当前正式入口仅比较PR #3896固定提交49a5122的原始core.py、当前optimized_core.py及AscendC，沿用对方计时方法和cached metadata。运行bash run_optimized.sh pr3896（全部8规格），或bash run_optimized.sh smoke（仅4096）；run.sh及run_matrix.sh默认转到正式全规格入口。结果写入results/mha-pr3896。旧实验入口已归档至operators/mha/history并禁用；下文历史阶段的实验命令不再作为当前操作指引。
 
 ## NPU执行
 
@@ -657,3 +657,12 @@ PY
 ```
 
 在原zwh/CANN环境下执行；完整比较入口bash run_optimized.sh pr3896保持不变。当前仅新增主机校验和设备识别，先前48条全直接DSL设备结果保留其原提交记录，不冒充本次设备验证。
+### 移除正式路径的实验残留（2026-12-02）
+
+当前optimized_core.py只保留正式build()入口及其FP32 direct/partial->merge实现。内部构建器改名_attention_program，仅接收固定规格构建所需的num_blocks/partition；移除manual_schedule、可变输出dtype、custom scale、FwdTiling等未使用的继承接口，删除finalize_cast和独立main_with_lse，删除partial中的不可达cast分支及kv_step别名。原PR只读快照仍保留原始接口，未修改。
+
+正式benchmark移至pr3896/bench_current.py，保留原精度输入、PR原版导入、AC cached metadata、msprof 2/5三次中位数、Event/wall和部分阶段诊断，不包含minimal/ablate等实验选项。主机侧自动核数及预检查仍保留；预检查中的受控核数用于验证跨核合并，不属于可删的实验分支。
+
+run_optimized.sh现在只支持pr3896/all/smoke；默认pr3896为全部8规格，run.sh和run_matrix.sh也转发到该正式入口。旧根dispatcher保存到operators/mha/history/run_experiments.sh并明确禁止运行。旧支持源码和所有结果保留原位置防止历史链接失效，但不被正式runner导入；仅可按历史记录的Git提交复现，不承诺旧实验与精简算子接口兼容。
+
+本机比较了保留的所有计算宏及main/main_partial/merge：去掉不可达cast分支和别名后与前版AST一致；宏参数数量检查通过。新benchmark的精度种子循环、完整msprof/Event/wall计时循环与旧PR正式路径AST一致。Shell语法、Black和Ruff检查通过；旧模式通过根入口会明确拒绝。本轮不更改数学或性能口径，但由于DSL和runner均有整理，仍应在NPU跑bash run_optimized.sh pr3896确认。先前已验证版保留在4c4344a，不能将其结果冒充本次回归结果。

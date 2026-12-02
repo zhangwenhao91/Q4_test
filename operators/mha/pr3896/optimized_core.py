@@ -5,7 +5,6 @@ Original dynamic flash_attention_fwd remains unchanged in upstream_49a5122/core.
 
 import json
 import math
-from dataclasses import dataclass
 from pathlib import Path
 
 import tilelang.ascend.language as T
@@ -13,75 +12,31 @@ from tilelang.ascend.language import simd as S
 from tilelang.layout import make_ascend_compact_nz_layout
 
 
-@dataclass(frozen=True)
-class FwdTiling:
-    block_q: int = 128
-    block_kv: int = 128
-    num_stages: int = 2
-
-
-def flash_attention_fwd(
-    q_len,
-    kv_len,
-    head_dim=128,
-    *,
-    out_dtype="bfloat16",
-    softmax_scale=None,
-    num_blocks=None,
-    tiling=None,
-    manual_schedule=False,
-    return_lse=False,
-    partition=None,
-):
-    """Low-level DSL builder; use build() for the supported FP32 unified path.
-
-    This builder also retains inherited cast/LSE paths for internal compilation.
-    The validated public path specializes positive Q/KV lengths, D=128, BF16
-    inputs and FP32 output; it routes nonaligned Q through partials and merge.
-    """
-    if manual_schedule:
-        raise ValueError("The optimized kernel supports automatic scheduling only")
-    if head_dim != 128:
-        raise ValueError("The SIMD packing path requires head_dim=128")
-    tiling = tiling or FwdTiling()
-    BR = tiling.block_q
-    BC = tiling.block_kv
-    PIPELINE_STAGES = tiling.num_stages
+def _attention_program(q_len, kv_len, *, num_blocks=None, partition=None):
+    """Internal FP32 MHA DSL; only the validated direct and partial paths."""
+    plan(q_len, kv_len, 1)
+    BR = 128
+    BC = 128
+    PIPELINE_STAGES = 2
     ROWS = BR // 2
     VL = 64
-    D = head_dim
+    D = 128
     dtype = "bfloat16"
     accum_dtype = "float32"
-    scale = softmax_scale if softmax_scale is not None else 1.0 / math.sqrt(head_dim)
-    if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("softmax_scale must be finite and positive")
-    if BR != 128 or BC != 128:
-        raise ValueError("This implementation requires block_q=block_kv=128")
-    if type(PIPELINE_STAGES) is not int or PIPELINE_STAGES <= 0:
-        raise ValueError("num_stages must be a positive integer")
-    if isinstance(q_len, int):
-        if isinstance(q_len, bool) or q_len <= 0:
-            raise ValueError("q_len must be positive")
-    if isinstance(kv_len, int):
-        if isinstance(kv_len, bool) or kv_len <= 0 or kv_len % BC:
-            raise ValueError("kv_len must be positive and divisible by 128")
+    out_dtype = "float32"
+    scale = 1.0 / math.sqrt(D)
     NUM_M_TILES = (q_len + BR - 1) // BR
     NUM_KV_BLOCKS = kv_len // BC
     if num_blocks is None:
         NUM_BLOCKS = NUM_M_TILES
         M_TILES_PER_BLOCK = 1
     else:
-        if type(q_len) is not int:
-            raise TypeError("Explicit num_blocks requires a static integer q_len")
-        NUM_BLOCKS = num_blocks
-        if type(NUM_BLOCKS) is not int or NUM_BLOCKS <= 0:
+        if type(num_blocks) is not int or num_blocks <= 0:
             raise ValueError("num_blocks must be a positive integer")
-        if NUM_M_TILES % NUM_BLOCKS:
+        if NUM_M_TILES % num_blocks:
             raise ValueError("Q tiles must divide evenly across num_blocks")
+        NUM_BLOCKS = num_blocks
         M_TILES_PER_BLOCK = NUM_M_TILES // NUM_BLOCKS
-    is_cast_out = out_dtype != accum_dtype
-    if out_dtype not in (accum_dtype, "bfloat16", "float16"):
-        raise ValueError("out_dtype must be float32, bfloat16 or float16")
 
     @T.macro
     def qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
@@ -126,7 +81,7 @@ def flash_attention_fwd(
                     probability_ptr = S.vsstb(
                         T.reinterpret(packed_bits, "bfloat16x128"),
                         probability_ptr,
-                        T.int32(((BC + 1) << 16) | 1),
+                        T.int32(BC + 1 << 16 | 1),
                         packed_mask,
                         update=True,
                     )
@@ -220,23 +175,6 @@ def flash_attention_fwd(
         T.dual_copy(O_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
 
     @T.macro
-    def finalize_cast(mt, O, O_ub, O_cast_ub, l_ub):
-        with T.SimdVF(latency=1780):
-            normalize_mask = S.pset(32, "PAT_ALL")
-            for i in range(ROWS):
-                denominator = S.vld(l_ub[i], "BRC_B32")
-                for c in range(0, D, VL):
-                    normalized = S.vdiv(S.vld(O_ub[i, c], "NORM"), denominator, normalize_mask)
-                    S.vsts(O_ub[i, c], normalized, normalize_mask, "NORM_B32")
-        with T.SimdVF(latency=193):
-            cast_full = S.pset(32, "PAT_ALL")
-            for r in range(ROWS):
-                for c in range(0, D, VL):
-                    ob = S.vcvt(S.vld(O_ub[r, c], "NORM"), out_dtype, cast_full)
-                    S.vsts(O_cast_ub[r, c], ob, cast_full, "PK_B32")
-        T.dual_copy(O_cast_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
-
-    @T.macro
     def store_lse(mt, LSE, m_ub, l_ub, lse_ub):
         with T.SimdVF(latency=256):
             lse_mask = S.pset(32, "PAT_ALL")
@@ -244,10 +182,7 @@ def flash_attention_fwd(
             S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
         T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
 
-    kv_step = kv_auto
     if partition is not None:
-        if not return_lse or out_dtype != "float32":
-            raise ValueError("Partitioned attention requires FP32 partials and LSE")
         validate_plan(q_len, partition)
         if partition["kv_blocks"] * BC != kv_len:
             raise ValueError("Partition KV length does not match the attention input")
@@ -315,7 +250,7 @@ def flash_attention_fwd(
                             annotations={"enable_offset": True},
                         ):
                             kv = kv_begin + local_kv
-                            kv_step(
+                            kv_auto(
                                 kv,
                                 K,
                                 V,
@@ -337,101 +272,16 @@ def flash_attention_fwd(
                                 alpha_ub,
                             )
                         store_lse(bx * STREAM_SLOTS + slot, LSE, m_ub, l_ub, lse_ub)
-                        if is_cast_out:
-                            O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
-                            finalize_cast(bx * STREAM_SLOTS + slot, O, O_ub, O_cast_ub, l_ub)
-                        else:
-                            finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
+                        finalize_fp32(bx * STREAM_SLOTS + slot, O, O_ub, l_ub)
 
         return main_partial
 
-    if not return_lse:
-
-        @T.prim_func
-        def main(
-            Q: T.Buffer((q_len, D), dtype),
-            K: T.Buffer((kv_len, D), dtype),
-            V: T.Buffer((kv_len, D), dtype),
-            O: T.Buffer((q_len, D), out_dtype),
-        ):
-            with T.Kernel(NUM_BLOCKS) as bx:
-                Q_shared = T.alloc_l1((BR, D), dtype)
-                K_shared = T.alloc_l1((BC, D), dtype)
-                V_shared = T.alloc_l1((BC, D), dtype)
-                P_shared = T.alloc_l1((BC, BR), dtype)
-                qk_a_l0 = T.alloc_l0a((BC, D), dtype)
-                qk_b_l0 = T.alloc_l0b((BR, D), dtype)
-                pv_a_l0 = T.alloc_l0a((BC, BR), dtype)
-                pv_b_l0 = T.alloc_l0b((BC, D), dtype)
-                qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
-                pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
-                S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
-                P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
-                T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
-                O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
-                O_ub = T.alloc_shared((ROWS, D), accum_dtype)
-                m_ub = T.alloc_shared((ROWS,), accum_dtype)
-                l_ub = T.alloc_shared((ROWS,), accum_dtype)
-                alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-                T.annotate_buffer_versions(
-                    {
-                        K_shared: 2,
-                        V_shared: 2,
-                        qk_acc_l0c: 2,
-                        pv_acc_l0c: 2,
-                        S_ub: 2,
-                        P_nz_ub: 2,
-                        alpha_ub: 3,
-                        O_tmp_ub: 2,
-                    }
-                )
-                for local_mt in T.serial(M_TILES_PER_BLOCK):
-                    mt = bx * M_TILES_PER_BLOCK + local_mt
-                    T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
-                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
-                    init_m_l(m_ub, l_ub)
-                    clear_O_ub(O_ub)
-                    for kv in T.Pipelined(
-                        NUM_KV_BLOCKS,
-                        num_stages=PIPELINE_STAGES,
-                        annotations={"enable_offset": True},
-                    ):
-                        kv_step(
-                            kv,
-                            K,
-                            V,
-                            K_shared,
-                            V_shared,
-                            P_shared,
-                            qk_a_l0,
-                            qk_b_l0,
-                            pv_a_l0,
-                            pv_b_l0,
-                            qk_acc_l0c,
-                            pv_acc_l0c,
-                            S_ub,
-                            P_nz_ub,
-                            O_tmp_ub,
-                            O_ub,
-                            m_ub,
-                            l_ub,
-                            alpha_ub,
-                        )
-                    if is_cast_out:
-                        O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
-                        finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
-                    else:
-                        finalize_fp32(mt, O, O_ub, l_ub)
-
-        return main
-
     @T.prim_func
-    def main_with_lse(
+    def main(
         Q: T.Buffer((q_len, D), dtype),
         K: T.Buffer((kv_len, D), dtype),
         V: T.Buffer((kv_len, D), dtype),
         O: T.Buffer((q_len, D), out_dtype),
-        LSE: T.Buffer((q_len,), accum_dtype),
     ):
         with T.Kernel(NUM_BLOCKS) as bx:
             Q_shared = T.alloc_l1((BR, D), dtype)
@@ -452,7 +302,6 @@ def flash_attention_fwd(
             m_ub = T.alloc_shared((ROWS,), accum_dtype)
             l_ub = T.alloc_shared((ROWS,), accum_dtype)
             alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-            lse_ub = T.alloc_shared((ROWS,), accum_dtype)
             T.annotate_buffer_versions(
                 {
                     K_shared: 2,
@@ -474,7 +323,7 @@ def flash_attention_fwd(
                 for kv in T.Pipelined(
                     NUM_KV_BLOCKS, num_stages=PIPELINE_STAGES, annotations={"enable_offset": True}
                 ):
-                    kv_step(
+                    kv_auto(
                         kv,
                         K,
                         V,
@@ -495,14 +344,9 @@ def flash_attention_fwd(
                         l_ub,
                         alpha_ub,
                     )
-                store_lse(mt, LSE, m_ub, l_ub, lse_ub)
-                if is_cast_out:
-                    O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
-                    finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
-                else:
-                    finalize_fp32(mt, O, O_ub, l_ub)
+                finalize_fp32(mt, O, O_ub, l_ub)
 
-    return main_with_lse
+    return main
 
 
 def device_core_count():
@@ -520,7 +364,7 @@ def device_core_count():
 
 
 def plan(q_len, kv_len, available_cores):
-    if any(type(x) is not int for x in (q_len, kv_len, available_cores)):
+    if any((type(x) is not int for x in (q_len, kv_len, available_cores))):
         raise TypeError("Q/KV lengths and available_cores must be integers")
     if kv_len % 128 or min(q_len, kv_len, available_cores) <= 0:
         raise ValueError("Lengths/cores must be positive; KV must be divisible by 128")
@@ -563,8 +407,6 @@ def preflight_cases(available_cores):
     if type(available_cores) is not int or available_cores <= 0:
         raise ValueError("available_cores must be a positive integer")
     small = min(2, available_cores)
-    # At least two KV blocks per core allows a nontrivial split at full core count.
-    # For 28 cores this remains Q4097/KV256; 32 cores uses Q4609/KV256.
     full_tiles = available_cores + 5
     if available_cores > 1 and full_tiles % available_cores == 0:
         full_tiles += 1
@@ -600,12 +442,12 @@ def merge_program(q_len, work, rows=64):
         O: T.Buffer((q_len, 128), "float32"),
     ):
         with T.Kernel(num_blocks) as bx:
-            query_tile = (bx * rows) // 128
-            within_tile = (bx * rows) % 128
-            core0 = (((query_tile * nk + 1) * cores) - 1) // total
-            core1 = ((((query_tile + 1) * nk) * cores) - 1) // total
-            slot0 = query_tile - (((core0 * total) // cores) // nk)
-            slot1 = query_tile - (((core1 * total) // cores) // nk)
+            query_tile = bx * rows // 128
+            within_tile = bx * rows % 128
+            core0 = ((query_tile * nk + 1) * cores - 1) // total
+            core1 = ((query_tile + 1) * nk * cores - 1) // total
+            slot0 = query_tile - core0 * total // cores // nk
+            slot1 = query_tile - core1 * total // cores // nk
             base0 = (core0 * slots + slot0) * 128 + within_tile
             base1 = (core1 * slots + slot1) * 128 + within_tile
             part_ub = T.alloc_shared((2, rows, 128), "float32")
@@ -660,13 +502,10 @@ def build_candidates(q_len, kv_len, output_dir, force_cores=None):
     (output_dir / "work_plan.json").write_text(json.dumps(work, indent=2), encoding="utf-8")
     flags = {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True}
     kernel = tilelang.compile(
-        flash_attention_fwd(
+        _attention_program(
             q_len,
             kv_len,
-            head_dim=128,
             num_blocks=work["cores"] if direct else None,
-            out_dtype="float32",
-            return_lse=not direct,
             partition=None if direct else work,
         ),
         out_idx=-1 if direct else [-2, -1],
