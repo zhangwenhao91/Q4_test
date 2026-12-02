@@ -694,3 +694,10 @@ bash run_optimized.sh pr3896现在直接进入8规格正式精度及性能测试
 按用户要求删除build_candidates及单元素dn_unified字典包装，build(q_len,kv_len,output_dir)现在直接完成自动核数识别、分区、编译、导出，并返回run。正式bench_current.py同步直接调用build()；对外仍用attention=build(...)然后attention(q,k,v)。run.partial/run.merge/run.work_plan仍供阶段计时和报告使用，未改动。
 
 本机AST比较确认构建函数仅改变函数名、接口说明和最终返回形式，其余构建步骤相同；其他全部函数AST保持原样。Black和Ruff检查通过。本次没有新的NPU性能数据，也不将历史数据标记为此次重新测量。归档旧实验的build_candidates引用不作为当前支持入口，不继续维护该已取消实验API。
+### 恢复PR原有配置与函数书写结构
+
+按用户要求减少与PR无关的源码差异，恢复@dataclass(frozen=True) FwdTiling及flash_attention_fwd名称，恢复tiling=tiling or FwdTiling()和BR/BC/PIPELINE_STAGES从配置展开的写法。num_stages默认保持已验证的2，不恢复会退化的3；当前支持配置明确校验为128/128/2。
+
+函数保留head_dim、out_dtype、softmax_scale、num_blocks、tiling等与PR对应的有效参数，partition用于当前部分计算路径；不重新引入已移除的manual_schedule、return_lse和cast分支。默认out_dtype为当前正式路径的float32，区别于PR底层默认bfloat16；PR的MHA example本身也是显式float32。head_dim当前仅128，其他输出类型明确拒绝，非默认正有限scale未做新的设备覆盖验证。
+
+本机检查全部设备宏及main/main_partial AST与前版相同；通过轻量DSL占位检查验证全部8规格默认配置的路径、输入形状和FP32输出保持一致，不支持的tiling会报错。Black/Ruff通过。此次是配置和接口形式调整，不声称增加性能，也没有新NPU测量；build()及正式benchmark的调用方式不变。

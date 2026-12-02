@@ -5,6 +5,7 @@ Original dynamic flash_attention_fwd remains unchanged in upstream_49a5122/core.
 
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import tilelang.ascend.language as T
@@ -12,19 +13,54 @@ from tilelang.ascend.language import simd as S
 from tilelang.layout import make_ascend_compact_nz_layout
 
 
-def _attention_program(q_len, kv_len, *, num_blocks=None, partition=None):
-    """Internal FP32 MHA DSL; only the validated direct and partial paths."""
+@dataclass(frozen=True)
+class FwdTiling:
+    block_q: int = 128
+    block_kv: int = 128
+    num_stages: int = 2
+
+
+def flash_attention_fwd(
+    q_len,
+    kv_len,
+    head_dim=128,
+    *,
+    out_dtype="float32",
+    softmax_scale=None,
+    num_blocks=None,
+    tiling=None,
+    partition=None,
+):
+    """PR-style DSL builder for the optimized FP32 direct and partial paths.
+
+    The supported tiling is 128x128 with two stages. Cast output and manual
+    scheduling paths are not implemented; partition selects internal partials.
+    """
     plan(q_len, kv_len, 1)
-    BR = 128
-    BC = 128
-    PIPELINE_STAGES = 2
+    tiling = tiling or FwdTiling()
+
+    # Expand config into compile-time local scalars for the hygienic T.macros.
+    BR = tiling.block_q
+    BC = tiling.block_kv
+    PIPELINE_STAGES = tiling.num_stages
+    if any(type(x) is not int for x in (BR, BC, PIPELINE_STAGES)) or (BR, BC, PIPELINE_STAGES) != (
+        128,
+        128,
+        2,
+    ):
+        raise ValueError(
+            "The validated optimized tiling is block_q=128, block_kv=128, num_stages=2"
+        )
+    if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
+        raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
     ROWS = BR // 2
     VL = 64
-    D = 128
+    D = head_dim
     dtype = "bfloat16"
     accum_dtype = "float32"
-    out_dtype = "float32"
-    scale = 1.0 / math.sqrt(D)
+    scale = softmax_scale if softmax_scale is not None else 1.0 / math.sqrt(head_dim)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("softmax_scale must be finite and positive")
     NUM_M_TILES = (q_len + BR - 1) // BR
     NUM_KV_BLOCKS = kv_len // BC
     if num_blocks is None:
@@ -489,7 +525,7 @@ def build(q_len, kv_len, output_dir):
     (output_dir / "work_plan.json").write_text(json.dumps(work, indent=2), encoding="utf-8")
     flags = {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True}
     kernel = tilelang.compile(
-        _attention_program(
+        flash_attention_fwd(
             q_len,
             kv_len,
             num_blocks=work["cores"] if direct else None,

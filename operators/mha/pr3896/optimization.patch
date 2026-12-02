@@ -1,6 +1,6 @@
 --- a/examples/ascend/flash_attention/core.py
 +++ b/examples/ascend/flash_attention/core.py
-@@ -1,195 +1,109 @@
+@@ -1,34 +1,23 @@
 -"""Shared FlashAttention forward kernel builder for Ascend NPU (Cube + Vector).
 -
 -Both MHA and GQA reduce to the same per-tile computation::
@@ -26,57 +26,68 @@
 +
 +import json
  import math
--from dataclasses import dataclass
+ from dataclasses import dataclass
 +from pathlib import Path
  
  import tilelang.ascend.language as T
 +from tilelang.ascend.language import simd as S
  from tilelang.layout import make_ascend_compact_nz_layout
 -from tilelang.ascend.language import simd as S
--
--
--@dataclass(frozen=True)
--class FwdTiling:
--    block_q: int = 128
--    block_kv: int = 128
+ 
+ 
+ @dataclass(frozen=True)
+ class FwdTiling:
+     block_q: int = 128
+     block_kv: int = 128
 -    num_stages: int = 3
--
--
--def flash_attention_fwd(
--    q_len,
--    kv_len,
--    head_dim=128,
--    *,
++    num_stages: int = 2
+ 
+ 
+ def flash_attention_fwd(
+@@ -36,160 +25,121 @@
+     kv_len,
+     head_dim=128,
+     *,
 -    out_dtype="bfloat16",
--    softmax_scale=None,
--    num_blocks=None,
--    tiling=None,
++    out_dtype="float32",
+     softmax_scale=None,
+     num_blocks=None,
+     tiling=None,
 -    manual_schedule=False,
 -    return_lse=False,
--):
--    tiling = tiling or FwdTiling()
--
++    partition=None,
+ ):
++    """PR-style DSL builder for the optimized FP32 direct and partial paths.
++
++    The supported tiling is 128x128 with two stages. Cast output and manual
++    scheduling paths are not implemented; partition selects internal partials.
++    """
++    plan(q_len, kv_len, 1)
+     tiling = tiling or FwdTiling()
+ 
 -    # Expand config into compile-time local scalars so the hygienic T.macro
 -    # definitions below capture plain values, not dataclass attribute reads.
--    BR = tiling.block_q
--    BC = tiling.block_kv
--    PIPELINE_STAGES = tiling.num_stages
-+
-+
-+def _attention_program(q_len, kv_len, *, num_blocks=None, partition=None):
-+    """Internal FP32 MHA DSL; only the validated direct and partial paths."""
-+    plan(q_len, kv_len, 1)
-+    BR = 128
-+    BC = 128
-+    PIPELINE_STAGES = 2
++    # Expand config into compile-time local scalars for the hygienic T.macros.
+     BR = tiling.block_q
+     BC = tiling.block_kv
+     PIPELINE_STAGES = tiling.num_stages
++    if any(type(x) is not int for x in (BR, BC, PIPELINE_STAGES)) or (BR, BC, PIPELINE_STAGES) != (
++        128,
++        128,
++        2,
++    ):
++        raise ValueError(
++            "The validated optimized tiling is block_q=128, block_kv=128, num_stages=2"
++        )
++    if type(head_dim) is not int or head_dim != 128 or out_dtype != "float32":
++        raise ValueError("The optimized paths require head_dim=128 and out_dtype=float32")
      ROWS = BR // 2
 -    VL = 64  # Ascend fp32 SIMD lane count
--    D = head_dim
 +    VL = 64
-+    D = 128
+     D = head_dim
      dtype = "bfloat16"
      accum_dtype = "float32"
--    scale = softmax_scale if softmax_scale is not None else 1.0 / math.sqrt(head_dim)
+     scale = softmax_scale if softmax_scale is not None else 1.0 / math.sqrt(head_dim)
 -
 -    # Implementation constraints of the SIMD softmax-packing path. These are
 -    # real limits of the current kernel, not tunables — validate explicitly
@@ -90,8 +101,8 @@
 -        assert kv_len > 0 and kv_len % BC == 0
 -
 -    # Ascend copies clamp GM tails and zero-pad partial L1 tiles.
-+    out_dtype = "float32"
-+    scale = 1.0 / math.sqrt(D)
++    if not math.isfinite(scale) or scale <= 0:
++        raise ValueError("softmax_scale must be finite and positive")
      NUM_M_TILES = (q_len + BR - 1) // BR
      NUM_KV_BLOCKS = kv_len // BC
      if num_blocks is None:
@@ -278,7 +289,7 @@
  
      @T.macro
      def accumulate_output(O_tmp_ub, O_ub, alpha_ub):
-@@ -208,7 +122,6 @@
+@@ -208,7 +158,6 @@
          kv,
          K,
          V,
@@ -286,7 +297,7 @@
          K_shared,
          V_shared,
          P_shared,
-@@ -225,64 +138,12 @@
+@@ -225,64 +174,12 @@
          m_ub,
          l_ub,
          alpha_ub,
@@ -353,7 +364,7 @@
  
      @T.macro
      def init_m_l(m_ub, l_ub):
-@@ -314,23 +175,6 @@
+@@ -314,23 +211,6 @@
          T.dual_copy(O_ub[0:ROWS, 0:D], O[mt * BR : (mt + 1) * BR, 0:D])
  
      @T.macro
@@ -377,7 +388,7 @@
      def store_lse(mt, LSE, m_ub, l_ub, lse_ub):
          with T.SimdVF(latency=256):
              lse_mask = S.pset(32, "PAT_ALL")
-@@ -338,161 +182,151 @@
+@@ -338,161 +218,151 @@
              S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
          T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
  
@@ -624,7 +635,7 @@
                          K_shared,
                          V_shared,
                          P_shared,
-@@ -509,15 +343,178 @@
+@@ -509,15 +379,178 @@
                          m_ub,
                          l_ub,
                          alpha_ub,
@@ -785,7 +796,7 @@
 +    (output_dir / "work_plan.json").write_text(json.dumps(work, indent=2), encoding="utf-8")
 +    flags = {tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True}
 +    kernel = tilelang.compile(
-+        _attention_program(
++        flash_attention_fwd(
 +            q_len,
 +            kv_len,
 +            num_blocks=work["cores"] if direct else None,
