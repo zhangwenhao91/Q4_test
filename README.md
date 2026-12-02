@@ -682,3 +682,10 @@ run_optimized.sh现在只支持pr3896/all/smoke；默认pr3896为全部8规格�
 | 65536×65536 | 5972.1764 | 6125.8442 | 1.0257× |
 
 全部规格在msprof、Event和wall下均领先AC；本轮为单进程回归，不视作新源码三进程确认。精简后的FP32 direct/partial->merge路径及独立正式runner已通过本轮设备回归，当前正式源码继续为operators/mha/pr3896/optimized_core.py，运行bash run_optimized.sh pr3896。条件仍为实际28 AIC、cached、BF16输入、TL FP32输出/AC BF16输出、非因果无dropout及长度特化；本次未增加独立AC数值验证。
+### 删除preflight（2026-12-02）
+
+按用户要求，当前正式算子移除preflight()及preflight_cases()，正式bench_current.py移除相应导入和调用。仅供预检查使用的force_cores参数及forced_preflight_cores日志字段同步删除；正式调度继续自动读取当前NPU可用Cube核数。
+
+bash run_optimized.sh pr3896现在直接进入8规格正式精度及性能测试，仍保留三个种子、shape/dtype/finite、allclose和PR相对误差判据。本文之前的preflight命令仅为历史记录，已不适用于当前源码；历史结果不删除。归档实验中的旧接口不作为当前支持入口。
+
+本机AST对比确认Attention/merge DSL、分区校验、自动核数识别以及正式精度/计时循环均未改变，Black和Ruff检查通过。本次没有新NPU性能数据，最新设备结果仍对应5637072，不另要求为删除预检查重测计算性能。

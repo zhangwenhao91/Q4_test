@@ -624,7 +624,7 @@
                          K_shared,
                          V_shared,
                          P_shared,
-@@ -509,15 +343,245 @@
+@@ -509,15 +343,182 @@
                          m_ub,
                          l_ub,
                          alpha_ub,
@@ -698,24 +698,6 @@
 +        raise ValueError("Partition uses more cores than are available")
 +
 +
-+def preflight_cases(available_cores):
-+    """Small direct, cross-core and tail cases plus a full-device ownership case."""
-+    if type(available_cores) is not int or available_cores <= 0:
-+        raise ValueError("available_cores must be a positive integer")
-+    small = min(2, available_cores)
-+    full_tiles = available_cores + 5
-+    if available_cores > 1 and full_tiles % available_cores == 0:
-+        full_tiles += 1
-+    full_q = (full_tiles - 1) * 128 + 1
-+    return [
-+        (128, 256, small),
-+        (384, 512, small),
-+        (257, 512, small),
-+        (321, 512, small),
-+        (full_q, 256, available_cores),
-+    ]
-+
-+
 +def merge_program(q_len, work, rows=64):
 +    """Merge the at-most-two owners of each Q tile using LSE weights.
 +
@@ -775,17 +757,14 @@
 +    return merge
 +
 +
-+def build_candidates(q_len, kv_len, output_dir, force_cores=None):
++def build_candidates(q_len, kv_len, output_dir):
 +    import tilelang
 +
 +    actual = device_core_count()
-+    if force_cores is not None and (type(force_cores) is not int or not 0 < force_cores <= actual):
-+        raise ValueError("Invalid forced core count")
-+    work = plan(q_len, kv_len, force_cores or actual)
++    work = plan(q_len, kv_len, actual)
 +    direct = work["q_tiles"] % work["cores"] == 0 and q_len % 128 == 0
 +    work.update(
 +        available_aic=actual,
-+        forced_preflight_cores=force_cores,
 +        policy="dn_nz_unified",
 +        mode="direct" if direct else "stream",
 +        merge_rows=64,
@@ -827,48 +806,6 @@
 +    run.work_plan = work
 +    print("[unified-plan]", json.dumps(work), flush=True)
 +    return {"dn_unified": run}
-+
-+
-+def preflight(output_dir):
-+    import torch
-+
-+    checks = []
-+    actual = device_core_count()
-+    print("[preflight-device]", json.dumps(dict(available_aic=actual)), flush=True)
-+    if actual == 1:
-+        print(
-+            "[preflight-device] Single-core device: cross-core merging cannot be tested", flush=True
-+        )
-+    for qn, kn, cores in preflight_cases(actual):
-+        functions = build_candidates(qn, kn, Path(output_dir) / f"q{qn}-k{kn}", force_cores=cores)
-+        for seed in (42, 43, 44):
-+            torch.manual_seed(seed)
-+            cpu = [torch.randn(n, 128, dtype=torch.bfloat16) for n in (qn, kn, kn)]
-+            q, k, v = [x.npu() for x in cpu]
-+            expected = (cpu[0].float() @ cpu[1].float().T / math.sqrt(128)).softmax(-1) @ cpu[
-+                2
-+            ].float()
-+            out = functions["dn_unified"](q, k, v)
-+            torch.npu.synchronize()
-+            actual = out.cpu()
-+            delta = actual - expected
-+            rel = delta.norm().item() / max(expected.norm().item(), 1e-30)
-+            maximum = delta.abs().max().item()
-+            passed = (
-+                actual.shape == expected.shape
-+                and actual.dtype == torch.float32
-+                and bool(torch.isfinite(actual).all())
-+                and (rel <= 0.01)
-+                and (maximum <= 0.02)
-+            )
-+            row = dict(
-+                q_len=qn, kv_len=kn, seed=seed, relative_l2=rel, max_abs=maximum, passed=passed
-+            )
-+            checks.append(row)
-+            Path(output_dir, "correctness.json").write_text(json.dumps(checks, indent=2))
-+            print("[unified-preflight]", json.dumps(row), flush=True)
-+            if not passed:
-+                raise AssertionError("Unified preflight failed; no performance measurement")
 +
 +
 +def build(q_len, kv_len, output_dir):

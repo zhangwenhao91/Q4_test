@@ -52,10 +52,6 @@ def main():
     if a.smoke:
         cases = [c for c in cases if c["q_len"] == c["kv_len"] == 4096]
     results = []
-    from pr3896.optimized_core import preflight
-
-    with torch.no_grad():
-        preflight(a.output / "preflight")
     with torch.no_grad():
         for cfg in cases:
             qn, kn = (cfg["q_len"], cfg["kv_len"])
